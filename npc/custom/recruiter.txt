@@ -1,0 +1,57 @@
+//===== nostalRE =============================================
+//= Recruiter
+//===== Description: =========================================
+//= Finds companions for one who plays alone: a tank, a healer
+//= or a damage dealer at the player's level, who joins their
+//= party and comes back at every login until dismissed.
+//= Companions are Population Engine shells: with the engine or
+//= population_engine_companion_max off, she has nobody to send.
+//============================================================
+
+prontera,147,190,5	script	Recruiter::CompanionRecruiter	4_F_JOB_KNIGHT,{
+	mes "[Recruiter]";
+	if (!getbattleflag("population_engine_enable") || !getbattleflag("population_engine_companion_max")) {
+		mes "There's nobody around to join you, I'm afraid.";
+		close;
+	}
+	.@have = companion_count();
+	.@most = getbattleflag("population_engine_companion_max");
+	mes "Nobody should have to fight alone! Whom are you looking for?";
+	if (.@have) {
+		mes " ";
+		mes "Companions with you: " + .@have + " of " + .@most;
+	}
+	next;
+	.@choice = select("Someone who holds the monsters", "Someone who heals", "Someone who hits hard",
+		(.@have ? "My companions can go" : ""), "Nobody, thanks");
+	mes "[Recruiter]";
+	switch (.@choice) {
+	case 4:
+		companion_dismiss();
+		mes "I'll thank them for you. Come back any time.";
+		close;
+	case 5:
+		mes "Take care out there.";
+		close;
+	}
+	setarray .@role[1], 1, 2, 0;
+	switch (companion_recruit(.@role[.@choice])) {
+	case 0:
+		mes "I know just the one! They'll be right with you.";
+		mes "Whisper them \"bye\" when you want to part.";
+		break;
+	case 2:
+		mes "You have " + .@have + " companions already. More than that and nobody listens to you.";
+		break;
+	case 3:
+		mes "Your party is full. Make some room first.";
+		break;
+	case 5:
+		mes "One moment, your party isn't ready yet. Ask me again.";
+		break;
+	default:
+		mes "Nobody can come right now. Ask me again later.";
+		break;
+	}
+	close;
+}

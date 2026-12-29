@@ -40,7 +40,7 @@ Summary:
 - NPC and warp positions for current client map data (Renewal Izlude, no
   airship docks).
 - Custom NPCs on (`npc/scripts_custom.conf`): Job Master, Warper, Healer
-  (free), Stylist and Reset Girl, in Prontera's square. Prontera's Healer
+  (free), Stylist, Reset Girl and Recruiter, in Prontera's square. Prontera's Healer
   moved to 162,195, clear of the Ash-Vacuum Warper. `npc/nostalre_off.conf`
   (empty here) takes `delnpc:` lines for the ones the app's player turns off.
 - Booster Event (`npc/custom/booster.txt`, off by default: the app adds an `npc:` line
@@ -100,9 +100,29 @@ files we do not use. Our changes carry a `nostalRE` comment:
   `inter_athena.conf` by the map server as well). Loot priority on its kills goes
   to its owner, like a mercenary's. It can die: Resurrection and the like revive
   it, and if nobody does it gets up next to its owner when they change map or
-  after `population_engine_companion_revive_ms`. It leaves on logout, stays out
-  of instances, and nothing brings it back after a restart.
+  after `population_engine_companion_revive_ms`.
   `population_engine_companion_max` sets the limit per player.
+- A companion has a role: a tank (Swordman's line) draws the monsters on the others to
+  itself, bosses and the undead too, and does not run at low HP; a healer (Acolyte's
+  line, but Monks) and a damage dealer (the rest) play as their class does. All fight an
+  MVP that is on their party, or that their owner attacks, but start on none by themselves
+  (`population_engine_companion_bosses`, on).
+- Companions come back (`population_engine_companion_persist`, on). Who is with a player is
+  kept in that character's variables `POP_COMPANION$[]` (name, role, job, looks, gear, the
+  levels it is behind its owner: `core/population_companion.hpp`, tested in `src/test/`),
+  written when one joins or leaves for good ("bye", expelled, the owner leaves the party).
+  The shell itself goes with a logout, a restart or a map it cannot enter (WoE,
+  battlegrounds, `partylock`), and is made again from them
+  (`runtime/population_companion.cpp`). So is one its owner has outgrown by 5 levels: it
+  is back at their level, with its next job when due.
+- They enter instances (`population_engine_companion_instances`, on) and count for its
+  users. `pc_setpos` on a companion, or on any shell in an instance, moves it at once
+  (`population_engine_shell_warp`): a shell has no client to finish a warp, so when an
+  instance ended it was lost.
+- The Recruiter (`npc/custom/recruiter.txt`, Prontera 147,190) sends a tank, a healer or a
+  damage dealer of the player's level, making a party for a player without one: the script
+  commands `companion_recruit(<role>)`, `companion_count()` and `companion_dismiss()`
+  (`src/custom/script.inc`).
 - `population_engine_max_count` 300.
 - `population_engine_map_levels` (on): autosummoned shells take their level from
   the mean level of their map's permanent monsters, with a floor by class (a

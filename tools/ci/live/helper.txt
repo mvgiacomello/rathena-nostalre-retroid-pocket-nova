@@ -84,8 +84,19 @@ OnWhisperGlobal:
 		instance_destroy instance_id(IM_PARTY);
 	else if (.@c$ == "kill") // a unit, at once
 		unitkill atoi(.@a$);
-	else if (.@c$ == "npc") // an NPC's id, by its unique name
+	else if (.@c$ == "npc") // an NPC's id, by its unique name (one with no # in it)
 		.@out$ = "" + getnpcid(0, .@a$);
+	else if (.@c$ == "shell") { // the first of the Population Engine's players on the map: its id, its name
+		.@out$ = "0";
+		.@count = getmapunits(BL_PC, .@map$, .@units);
+		for (.@i = 0; .@i < .@count && .@out$ == "0"; .@i++)
+			if (.@units[.@i] >= 95000000)
+				.@out$ = "" + .@units[.@i] + "|" + rid2name(.@units[.@i]);
+	}
+	else if (.@c$ == "companions")
+		.@out$ = "" + companion_count();
+	else if (.@c$ == "walkable") // around a cell: 1 where one can stand
+		.@out$ = "" + checkcell(.@a$, atoi(.@b$), atoi(.@d$), cell_chkpass);
 	else if (.@c$ == "event")
 		donpcevent .@a$;
 	else if (.@c$ == "command")

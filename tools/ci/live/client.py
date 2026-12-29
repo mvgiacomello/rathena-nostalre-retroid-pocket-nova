@@ -24,7 +24,7 @@ def _recv(sock, size):
 class Client:
     asked = 0
 
-    def __init__(self, servers, user="player", name="Solo", job=0, create=True):
+    def __init__(self, servers, user="player", name="Solo", job=0, create=True, slot=0):
         self.servers, self.name = servers, name
         login = socket.create_connection(("127.0.0.1", servers.ports["login-server"]), 10)
         login.sendall(struct.pack("<HI24s24sB", 0x64, 0, text(user, 24), text("test", 24), 0))
@@ -39,9 +39,9 @@ class Client:
         _recv(char, 4)
         time.sleep(0.5)  # the character list
         if create:
-            char.sendall(struct.pack("<H24sBHHIB", 0xa39, text(name, 24), 0, 1, 1, job, 1))
+            char.sendall(struct.pack("<H24sBHHIB", 0xa39, text(name, 24), slot, 1, 1, job, 1))
             time.sleep(0.5)
-        char.sendall(struct.pack("<HB", 0x66, 0))
+        char.sendall(struct.pack("<HB", 0x66, slot))
         seen, deadline = b"", time.monotonic() + 10
         char.settimeout(1)
         pattern = re.compile(rb"\xc5\x0a(.{4})([a-z0-9_@-]+\.gat\0.{0,15})", re.S)
@@ -61,6 +61,7 @@ class Client:
         self.lock = threading.Lock()
         self.open = True
         self.send(struct.pack("<HIIIIIB", 0x436, self.account, self.char, id1, 1, 0, 1))
+        _recv(self.sock, 6)  # it takes this packet only on its own: nothing more before its answer
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._loaded, daemon=True).start()
         self.ask("ping")
@@ -122,6 +123,9 @@ class Client:
     def end_dialog(self, npc):
         self.send(struct.pack("<HI", 0x146, npc))
 
+    def organize(self, name):
+        self.send(struct.pack("<H24sBB", 0x1e8, text(name, 24), 0, 0))
+
     def invite(self, name):
         self.send(struct.pack("<H24s", 0x2c4, text(name, 24)))
 
@@ -141,6 +145,16 @@ class Client:
         except OSError:
             pass  # closed already
         self.sock.close()
+
+    def quit(self):
+        """Logs out and waits until the servers know: the account can come back."""
+        self.logout()
+        deadline = time.monotonic() + 20
+        while self.servers.sql("SELECT online FROM char WHERE char_id = ? AND online <> 0", self.char):
+            if time.monotonic() > deadline:
+                raise AssertionError(f"{self.name} is still online")
+            time.sleep(0.2)
+        time.sleep(1)  # the login server's turn
 
     # and what came of it
     def ask(self, command, *args, timeout=20):

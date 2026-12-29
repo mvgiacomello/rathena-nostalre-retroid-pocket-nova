@@ -72,6 +72,11 @@ static bool script_give_equip_ammo(map_session_data *sd, const char *cmd, t_item
 	}
 	for (int16 i = 0; i < MAX_INVENTORY; i++) {
 		if (sd->inventory.u.items_inventory[i].nameid == ammo_id && sd->inventory.u.items_inventory[i].amount > 0) {
+			if (IS_POPULATION_ENGINE_ACCOUNT_ID(sd->status.account_id)) { // nostalRE: whatever level or job the ammo is for
+				sd->inventory.u.items_inventory[i].equip = aid->equip;
+				sd->equip_index[EQI_AMMO] = i;
+				return true;
+			}
 			if (!pc_equipitem(sd, i, aid->equip, false)) {
 				ShowWarning("%s: pc_equipitem failed inv=%d ammo=%u (%s id=%d)\n",
 					cmd, (int)i, (unsigned)ammo_id, sd->status.name, sd->id);
@@ -246,5 +251,41 @@ BUILDIN_FUNC(population_arena_jobs)
 		csv.append(std::to_string(static_cast<unsigned>(pool[i])));
 	}
 	script_pushstrcopy(st, csv.c_str());
+	return SCRIPT_CMD_SUCCESS;
+}
+
+/*==========================================
+ * nostalRE: a player's party companions (npc/custom/recruiter.txt)
+ * companion_recruit(<role>)   one joins the attached player's party, which is made when they have none
+ *   <role>: 0 deals damage, 1 holds the monsters, 2 heals
+ *   Returns 0: on its way, 1: companions are off, 2: they have as many as they may, 3: the party is full,
+ *   4: companions can't come to this map, 5: a party is being made for them already
+ * companion_count()           how many the player has, those waiting outside a map included
+ * companion_dismiss()         all of them leave for good
+ *------------------------------------------*/
+BUILDIN_FUNC(companion_recruit)
+{
+	map_session_data *sd;
+	if (!script_rid2sd(sd))
+		return SCRIPT_CMD_FAILURE;
+	script_pushint(st, static_cast<int32>(population_engine_companion_recruit(*sd, script_getnum(st, 2))));
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC(companion_count)
+{
+	map_session_data *sd;
+	if (!script_rid2sd(sd))
+		return SCRIPT_CMD_FAILURE;
+	script_pushint(st, population_engine_companion_count(*sd));
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC(companion_dismiss)
+{
+	map_session_data *sd;
+	if (!script_rid2sd(sd))
+		return SCRIPT_CMD_FAILURE;
+	population_engine_companions_dismiss_all(*sd);
 	return SCRIPT_CMD_SUCCESS;
 }

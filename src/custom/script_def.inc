@@ -19,3 +19,8 @@ BUILDIN_DEF(setkunai, "?"),
 BUILDIN_DEF(population_arena_start, "si????"),
 BUILDIN_DEF(population_arena_stop,  "s"),
 BUILDIN_DEF(population_arena_jobs,  ""),
+
+// nostalRE: party companions
+BUILDIN_DEF(companion_recruit, "i"),
+BUILDIN_DEF(companion_count, ""),
+BUILDIN_DEF(companion_dismiss, ""),
