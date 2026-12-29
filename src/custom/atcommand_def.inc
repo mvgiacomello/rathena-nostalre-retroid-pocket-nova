@@ -9,5 +9,6 @@
  **/
 
 //ACMD_DEF(newcommand),
+ACMD_DEF(away), // nostalRE
 ACMD_DEF(populate),
 ACMD_DEF(reloadpopenginedb),

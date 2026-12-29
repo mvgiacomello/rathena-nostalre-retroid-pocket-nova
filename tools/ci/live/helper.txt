@@ -1,0 +1,91 @@
+//===== nostalRE =============================================
+//= The live tests' hands and eyes on the map server (tools/ci/live). Only a test stages it: it lets anybody do anything.
+//= A client whispers "<command>#<number>#<argument>#..." to it, and it answers "LIVE <number> <word>|<word>" in the log.
+//============================================================
+-	script	live	-1,{
+	end;
+
+OnWhisperGlobal:
+	.@c$ = @whispervar0$;
+	.@n$ = @whispervar1$;
+	.@a$ = @whispervar2$;
+	.@b$ = @whispervar3$;
+	.@d$ = @whispervar4$;
+	.@out$ = "ok";
+	getmapxy(.@map$, .@x, .@y, BL_PC);
+
+	if (.@c$ == "where")
+		.@out$ = .@map$ + "|" + .@x + "|" + .@y;
+	else if (.@c$ == "warp")
+		warp .@a$, atoi(.@b$), atoi(.@d$);
+	else if (.@c$ == "level") { // a job and its levels, with every skill
+		jobchange atoi(.@a$);
+		BaseLevel = atoi(.@b$);
+		JobLevel = 50;
+		if (.@d$ != "")
+			atcommand "@allskill";
+		percentheal 100, 100;
+	}
+	else if (.@c$ == "set")
+		setd .@a$, atoi(.@b$);
+	else if (.@c$ == "get")
+		.@out$ = getd(.@a$);
+	else if (.@c$ == "stats") { // a character that holds out, and never dodges
+		Str = Vit = Int = Dex = atoi(.@a$);
+		Agi = Luk = 1;
+	}
+	else if (.@c$ == "item")
+		getitem atoi(.@a$), atoi(.@b$);
+	else if (.@c$ == "vitals")
+		.@out$ = Hp + "|" + MaxHp + "|" + BaseExp + "|" + Zeny;
+	else if (.@c$ == "heal")
+		percentheal 100, 100;
+	else if (.@c$ == "hurt")
+		percentheal -atoi(.@a$), 0;
+	else if (.@c$ == "monster") { // <mob>#<cells away>[#<hp>]
+		monster .@map$, .@x + atoi(.@b$), .@y, "Live", atoi(.@a$), 1;
+		.@id = $@mobid[0];
+		if (.@d$ != "") {
+			setunitdata .@id, UMOB_MAXHP, atoi(.@d$);
+			setunitdata .@id, UMOB_HP, atoi(.@d$);
+		}
+		.@out$ = "" + .@id;
+	}
+	else if (.@c$ == "mob") { // its target, its HP
+		if (unitexists(atoi(.@a$))) {
+			getunitdata atoi(.@a$), .@mob;
+			.@out$ = .@mob[UMOB_TARGETID] + "|" + .@mob[UMOB_HP] + "|" + .@mob[UMOB_X] + "|" + .@mob[UMOB_Y];
+		} else
+			.@out$ = "0|0|0|0";
+	}
+	else if (.@c$ == "sick") // it sets on the player
+		unitattack atoi(.@a$), getcharid(3);
+	else if (.@c$ == "clear")
+		killmonsterall .@map$, 1;
+	else if (.@c$ == "party") { // the party's members but the player: account, name, job, level, HP, map
+		.@party = getcharid(1);
+		.@out$ = "" + .@party;
+		if (.@party) {
+			getpartymember .@party, 1, .@cid;
+			getpartymember .@party, 2, .@aid;
+			for (.@i = 0; .@i < getarraysize(.@aid); .@i++) {
+				if (.@aid[.@i] == getcharid(3))
+					continue;
+				.@m$ = "offline";
+				getmapxy(.@m$, .@mx, .@my, BL_PC, rid2name(.@aid[.@i]));
+				.@out$ += "|" + .@aid[.@i] + "|" + rid2name(.@aid[.@i]) + "|" + readparam(Class, .@cid[.@i]) + "|"
+					+ readparam(BaseLevel, .@cid[.@i]) + "|" + readparam(Hp, .@cid[.@i]) + "|" + .@m$ + "|" + .@mx + "|" + .@my;
+			}
+		}
+	}
+	else if (.@c$ == "kill") // a unit, at once
+		unitkill atoi(.@a$);
+	else if (.@c$ == "npc") // an NPC's id, by its unique name
+		.@out$ = "" + getnpcid(0, .@a$);
+	else if (.@c$ == "event")
+		donpcevent .@a$;
+	else if (.@c$ == "command")
+		atcommand .@a$;
+	debugmes "LIVE " + .@n$ + " " + .@out$;
+	end;
+}

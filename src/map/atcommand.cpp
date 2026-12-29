@@ -24,6 +24,7 @@
 #include <common/utils.hpp>
 
 #include "achievement.hpp"
+#include "away.hpp"
 #include "battle.hpp"
 #include "buyingstore.hpp"
 #include "channel.hpp"
@@ -11977,12 +11978,16 @@ bool is_atcommand(const int32 fd, map_session_data* sd, const char* message, int
 	if ( !message || !*message )
 		return false;
 
+	// nostalRE: @away is the client's own, when the game leaves the screen: it works anywhere and is never shown as chat.
+	// Any other command ends it.
+	const bool is_away = type == 1 && away_is_command( message );
+
 	//If cannot use atcomamnd while talking with NPC [Kichi]
-	if (type == 1 && sd->npc_id && sd->state.disable_atcommand_on_npc)
+	if (type == 1 && sd->npc_id && sd->state.disable_atcommand_on_npc && !is_away)
 		return false;
 
 	//Block NOCHAT but do not display it as a normal message
-	if ( sd->sc.getSCE(SC_NOCHAT) && sd->sc.getSCE(SC_NOCHAT)->val1&MANNER_NOCOMMAND )
+	if ( sd->sc.getSCE(SC_NOCHAT) && sd->sc.getSCE(SC_NOCHAT)->val1&MANNER_NOCOMMAND && !is_away )
 		return true;
 
 	// skip 10/11-langtype's codepage indicator, if detected
@@ -11993,8 +11998,11 @@ bool is_atcommand(const int32 fd, map_session_data* sd, const char* message, int
 	if ( *message != atcommand_symbol && *message != charcommand_symbol )
 		return false;
 
+	if ( type == 1 && !is_away )
+		away_stop( *sd ); // nostalRE
+
 	// type value 0|2 = script|console invoked: bypass restrictions
-	if ( type == 1 || type == 3) {
+	if ( ( type == 1 || type == 3 ) && !is_away ) {
 		//Commands are disabled on maps flagged as 'nocommand'
 		if ( pc_get_group_level(sd) < map_getmapflag(sd->m, MF_NOCOMMAND) ) {
 			clif_displaymessage(fd, msg_txt(sd,143)); // Commands are disabled on this map.
@@ -12058,7 +12066,7 @@ bool is_atcommand(const int32 fd, map_session_data* sd, const char* message, int
 	if( sscanf(atcmd_msg, "%255s %255[^\n]", command, params) < 2 )
 		params[0] = '\0';
 
-	if (type == 1 && (sd->state.block_action & PCBLOCK_COMMANDS)) {
+	if (type == 1 && (sd->state.block_action & PCBLOCK_COMMANDS) && !is_away) {
 		sprintf(output,msg_txt(sd,154), command); // %s failed.
 		clif_displaymessage(fd, output);
 		return true;

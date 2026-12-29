@@ -17,9 +17,9 @@ concurrency:
 
 jobs:
   servers:
-    name: Build and load (${{ matrix.era }})
+    name: Build, load and play (${{ matrix.era }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -39,3 +39,4 @@ jobs:
           key: ccache-${{ matrix.era }}-${{ hashFiles('src/**', '3rdparty/**', 'CMakeLists.txt') }}
           restore-keys: ccache-${{ matrix.era }}-
       - run: tools/ci/nostalre.sh ${{ matrix.era }}
+      - run: tools/ci/live.sh ${{ matrix.era }}

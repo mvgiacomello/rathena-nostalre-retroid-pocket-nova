@@ -1152,6 +1152,13 @@ Makes you immune to attacks (monsters/players/skills cannot target/hit you).
 
 ---------------------------------------
 
+@away <on|off>
+
+Saves your character and keeps monsters off it while nobody is playing. Whatever you do next ends it, talking excepted.
+The nostalRE client sends it when the game leaves the screen.
+
+---------------------------------------
+
 @hide
 /hide
 

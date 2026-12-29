@@ -49,6 +49,12 @@ Summary:
   NPC (Prontera 166,300) trades tickets and coins for Metal, Booster, shadow and
   Illusion gear. The shops are barters in `npc/custom/booster_barters.yml`, imported by
   `npc/custom/barters.yml`, so they load even with the event off (nothing opens them).
+- `@away on|off` (`src/map/away.cpp`), for every player: the client sends it when the
+  game leaves the screen, as on a handheld put to sleep. The character is saved at once
+  and stands where it is; monsters let go of it and of its companions and cannot hurt
+  them, and it earns nothing. Any act of the player ends it, as does logging out: a walk,
+  an attack, a skill, an item, a click on an NPC, another command. Talk does not, nor do
+  the packets a client sends by itself. HP and SP come back meanwhile, as when sitting still.
 - Job Master offers the 4th job change: its check kept the transcendent bit,
   which no 4th job's class has, so no transcendent 3rd job got the option.
 

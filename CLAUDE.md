@@ -11,6 +11,7 @@ submodule of its launcher. `NOSTALRE.md` lists what differs from rAthena: keep i
 | `npc/custom/`, `npc/scripts_custom.conf` | Helper NPCs and which are on |
 | `src/test/` | Unit tests of rules that need no running server |
 | `tools/ci/nostalre.sh` | Build and check one era, as CI does |
+| `tools/ci/live.sh`, `tools/ci/live/` | Play on that build: a client with no game, and what the servers made of it |
 
 - **Two builds from one source,** Renewal and Classic (`PRERE`). Both must load every script and table without an error or a
   warning. Renewal-only things go behind `#ifdef RENEWAL` or under `npc/re/` and `db/re/`.
@@ -20,5 +21,5 @@ submodule of its launcher. `NOSTALRE.md` lists what differs from rAthena: keep i
   launcher's `make generate`.
 - rAthena's own code stays as it is where possible: small hooks there, our code in our files, comments that say why.
 
-Check with `tools/ci/nostalre.sh renewal` and `tools/ci/nostalre.sh classic`, or from the launcher with
+Check with `tools/ci/nostalre.sh <era>`, then `tools/ci/live.sh <era>`, for both `renewal` and `classic`, or from the launcher with
 `make test-component` and `make test-integration`. The workflows that came from rAthena run only in its repository.

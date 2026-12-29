@@ -8500,6 +8500,9 @@ void pc_gainexp(map_session_data *sd, block_list *src, t_exp base_exp, t_exp job
 	if (population_engine_shell_in_player_party(sd))
 		return;
 
+	if (sd->state.away) // nostalRE: nothing is earned with nobody playing
+		return;
+
 	if (!(exp_flag&2)) {
 
 		if (!battle_config.pvp_exp && map_getmapflag(sd->m, MF_PVP))  // [MouseJstr]

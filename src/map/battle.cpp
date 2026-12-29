@@ -18,6 +18,7 @@
 #include <common/utils.hpp>
 
 #include "atcommand.hpp"
+#include "away.hpp"
 #include "battleground.hpp"
 #include "chrif.hpp"
 #include "clif.hpp"
@@ -7892,6 +7893,10 @@ int32 battle_check_target( const block_list* src, const block_list* target, int3
 	// Can't hit self and master, but can hit other slaves
 	if (flag&BCT_WOS && (src == target || s_bl == target))
 		return -1;
+
+	// nostalRE: nobody fights a character that is away, nor does anything it left behind fight for it
+	if( flag&BCT_ENEMY && ( away_is( target ) || away_is( src ) ) )
+		return 0;
 
 	if ( s_bl->type == BL_PC ) {
 		switch( t_bl->type ) {

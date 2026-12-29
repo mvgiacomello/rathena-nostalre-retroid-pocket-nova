@@ -11,6 +11,24 @@
  *	}
  **/
 
+/// nostalRE: @away on|off (away.hpp). Every player has it (conf/groups.yml).
+ACMD_FUNC(away)
+{
+	nullpo_retr(-1, sd);
+
+	if (strcmpi(message, "on") == 0) {
+		away_start(*sd);
+		clif_displaymessage(fd, "You are away. Your character is saved, and safe from monsters until you act.");
+		return 0;
+	}
+	if (strcmpi(message, "off") == 0) {
+		away_stop(*sd);
+		return 0;
+	}
+	clif_displaymessage(fd, "Usage: @away <on|off>");
+	return -1;
+}
+
 //ACMD_FUNC(newcommand)
 //{
 //	clif_displaymessage(fd, "It works!");

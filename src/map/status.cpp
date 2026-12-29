@@ -19,6 +19,7 @@
 #include <common/utilities.hpp>
 #include <common/utils.hpp>
 
+#include "away.hpp"
 #include "battle.hpp"
 #include "battleground.hpp"
 #include "clif.hpp"
@@ -1513,6 +1514,10 @@ int32 status_damage(block_list *src,block_list *target,int64 dhp, int64 dsp, int
 			ap = 0;
 		}
 	}
+
+	// nostalRE: what is still on its way to a character that is away (a hit in the air, poison) does it no harm
+	if (hp > 0 && away_is(target))
+		return 0;
 
 	if(sp && !(target->type&BL_CONSUME))
 		sp = 0; // Not a valid SP target.

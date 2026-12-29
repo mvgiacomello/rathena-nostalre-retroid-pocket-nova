@@ -27,6 +27,7 @@
 
 #include "achievement.hpp"
 #include "atcommand.hpp"
+#include "away.hpp"
 #include "battle.hpp"
 #include "battleground.hpp"
 #include "cashshop.hpp"
@@ -25683,6 +25684,20 @@ void clif_parse_MoveFromKafraFav( int32 fd, map_session_data* sd ){
 #endif
 }
 
+/// nostalRE: what a client sends with nobody playing, and talk: a character that is away stays away for it.
+/// Everything else is an act of the player and ends it, a packet added later too.
+static bool clif_away_allows( void (*parse)( int32, map_session_data* ) ){
+	static const auto quiet = {
+		clif_parse_TickSend, clif_parse_LoadEndAck, clif_parse_dull, clif_parse_configuration,
+		clif_parse_GetCharNameRequest, clif_parse_SolveCharName, clif_parse_HowManyConnections,
+		clif_parse_GuildCheckMaster, clif_parse_GuildRequestInfo, clif_parse_GuildRequestEmblem,
+		clif_parse_GlobalMessage, clif_parse_WisMessage, clif_parse_PartyMessage, clif_parse_GuildMessage,
+		clif_parse_BattleChat, clif_parse_clan_chat, clif_parse_debug,
+	};
+
+	return parse == nullptr || std::find( quiet.begin(), quiet.end(), parse ) != quiet.end();
+}
+
 /*==========================================
  * Main client packet processing function
  *------------------------------------------*/
@@ -25806,6 +25821,9 @@ static int32 clif_parse(int32 fd)
 	if (sd)
 		sd->cryptKey = ((sd->cryptKey * clif_cryptKey[1]) + clif_cryptKey[2]) & 0xFFFFFFFF; // Update key for the next packet
 #endif
+
+	if( sd != nullptr && sd->state.away && !clif_away_allows( packet_db[cmd].func ) )
+		away_stop( *sd ); // nostalRE: the player is back
 
 	if( packet_db[cmd].func == clif_parse_debug )
 		packet_db[cmd].func(fd, sd);
