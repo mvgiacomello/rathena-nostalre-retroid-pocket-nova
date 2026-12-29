@@ -1388,6 +1388,62 @@ void chmapif_connectack(int32 fd, uint8 errCode){
 	WFIFOSET(fd,3);
 }
 
+#ifdef RA_SQLITE
+/// nostalRE: the packets of one character save (chrif_save on the map server), which arrive one after the other.
+static bool chmapif_is_save_packet( int32 cmd ){
+	switch( cmd ){
+		case 0x2b01: // the character
+		case 0x2b15: // skill cooldowns
+		case 0x2b1c: // status changes
+		case 0x2b2e: // bonus scripts
+		case 0x3004: // variables
+		case 0x3019: // guild storage
+		case 0x3061: // quests
+		case 0x3063: // achievements
+		case 0x3073: // mercenary
+		case 0x307f: // elemental
+		case 0x3082: // pet
+		case 0x308b: // inventory, cart and storage
+		case 0x3092: // homunculus
+			return true;
+		default:
+			return false;
+	}
+}
+
+/// nostalRE: consecutive save packets go into the database as one transaction: a power cut keeps all of a save or none
+/// of it (never the inventory of one moment with the zeny of another), and the disk is waited for once, not per query.
+class ChmapifSaveBatch{
+	bool open = false;
+
+public:
+	void next( int32 cmd ){
+		if( chmapif_is_save_packet( cmd ) == this->open )
+			return;
+		if( this->open )
+			this->commit();
+		else if( SQL_ERROR == Sql_QueryStr( sql_handle, "START TRANSACTION" ) )
+			Sql_ShowDebug( sql_handle ); // each query is saved by itself, as without a batch
+		else
+			this->open = true;
+	}
+
+	void commit(){
+		if( !this->open )
+			return;
+		this->open = false;
+		if( SQL_ERROR == Sql_QueryStr( sql_handle, "COMMIT" ) ){
+			Sql_ShowDebug( sql_handle );
+			Sql_QueryStr( sql_handle, "ROLLBACK" );
+		}
+	}
+
+	~ChmapifSaveBatch(){
+		this->commit();
+	}
+};
+#endif
+
 /**
  * Entry point from map-server to char-server.
  * Function that checks incoming command, then splits it to the correct handler.
@@ -1413,8 +1469,15 @@ int32 chmapif_parse(int32 fd){
 		return 0;
 	}
 
+#ifdef RA_SQLITE
+	ChmapifSaveBatch save_batch; // nostalRE
+#endif
+
 	while(RFIFOREST(fd) >= 2){
 		int32 next=1;
+#ifdef RA_SQLITE
+		save_batch.next( RFIFOW( fd, 0 ) );
+#endif
 		switch(RFIFOW(fd,0)){
 			case 0x2afa: next=chmapif_parse_getmapname(fd,id); break;
 			case 0x2afc: next=chmapif_parse_askscdata(fd); break;

@@ -56,6 +56,7 @@ class Client:
         char.close()
 
         self.sock = socket.create_connection(("127.0.0.1", servers.ports["map-server"]), 10)
+        servers.clients.append(self)
         self.seen = b""
         self.lock = threading.Lock()
         self.open = True
@@ -135,8 +136,10 @@ class Client:
 
     def logout(self):
         self.open = False
-        # shutdown: the reading thread holds the socket open otherwise
-        self.sock.shutdown(socket.SHUT_RDWR)
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)  # the reading thread holds the socket open otherwise
+        except OSError:
+            pass  # closed already
         self.sock.close()
 
     # and what came of it

@@ -975,6 +975,13 @@ int32 inter_init_sql(const char *file)
 		exit(EXIT_FAILURE);
 	}
 
+#ifdef RA_SQLITE
+	// nostalRE: characters are saved here, on a handheld whose battery can run out or be pulled: a save is on the disk
+	// before the next one starts. The other servers keep the faster NORMAL, which can lose the last log lines.
+	if( SQL_ERROR == Sql_QueryStr( sql_handle, "PRAGMA synchronous=FULL" ) )
+		Sql_ShowDebug( sql_handle );
+#endif
+
 	if( !default_codepage.empty() ) {
 		if( SQL_ERROR == Sql_SetEncoding(sql_handle, default_codepage.c_str()) )
 			Sql_ShowDebug(sql_handle);

@@ -42,6 +42,7 @@ class Servers:
         self.db = self.work / "db" / "ragnarok.db"
         self.ports = dict(zip(READY, free_ports(3)))
         self.processes = {}
+        self.clients = []  # closed with the servers
         self.data.mkdir()
         self.db.parent.mkdir()
         # new files too: a test runs before its commit
@@ -136,6 +137,8 @@ class Servers:
                 and "Using the default user/password" not in line and "with root privileges" not in line]
 
     def close(self):
+        for client in self.clients:
+            client.logout()
         for name in list(self.processes):
             self.processes[name].kill()
             self.ended(name)

@@ -3149,8 +3149,44 @@ void char_do_final_msg(void){
 	_do_final_msg(CHAR_MAX_MSG,msg_table);
 }
 
+/// nostalRE: a map server that stops at the same time sends its last saves now, and what it already sent may still wait
+/// in the socket. Reads until every map server has closed its connection; one that keeps running is not waited for once
+/// it has been quiet. Within the 10 s the app gives this server to stop.
+static void char_finish_map_saves(){
+	constexpr t_tick QUIET_MS = 2000;
+	constexpr t_tick LIMIT_MS = 8000;
+	const t_tick start = gettick_nocache();
+	t_tick heard = start;
+
+	while( true ){
+		bool connected = false;
+
+		for( const auto& server : map_server ){
+			connected |= session_isValid( server.fd );
+		}
+
+		const t_tick now = gettick_nocache();
+
+		if( !connected || DIFF_TICK( now, heard ) >= QUIET_MS || DIFF_TICK( now, start ) >= LIMIT_MS ){
+			return;
+		}
+
+		do_sockets( 50 );
+
+		// back sooner than asked: something came
+		if( DIFF_TICK( gettick_nocache(), now ) < 45 ){
+			heard = gettick_nocache();
+		}
+	}
+}
+
 void CharacterServer::finalize(){
 	ShowStatus("Terminating...\n");
+
+	char_finish_map_saves();
+	for( int32 id = 0; id < ARRAYLENGTH(map_server); ++id )
+		chmapif_server_reset(id);
+	flush_fifos();
 
 	char_set_all_offline(-1);
 	char_set_all_offline_sql();
@@ -3182,9 +3218,7 @@ void CharacterServer::finalize(){
 void CharacterServer::handle_shutdown(){
 	ShowStatus("Shutting down...\n");
 	// TODO proper shutdown procedure; wait for acks?, kick all characters, ... [FlavoJS]
-	for( int32 id = 0; id < ARRAYLENGTH(map_server); ++id )
-		chmapif_server_reset(id);
-	flush_fifos();
+	// nostalRE: the map servers are let go in finalize, after their last saves are read
 }
 
 bool CharacterServer::initialize( int32 argc, char *argv[] ){

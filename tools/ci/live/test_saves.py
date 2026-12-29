@@ -1,0 +1,60 @@
+"""What the player did is in the database whatever stops the servers, and in whatever order."""
+import signal
+import sqlite3
+import time
+import unittest
+
+from client import Client
+from servers import Servers
+
+
+class Saves(unittest.TestCase):
+    def setUp(self):
+        self.servers = self.enterContext(Servers(battle="population_engine_enable: off\n"))
+        self.client = Client(self.servers)
+        self.client.warp("prontera", 150, 180)
+
+    def saved(self):
+        return self.servers.sql("SELECT zeny, last_map, online FROM `char`")[0]
+
+    def test_both_told_to_stop_at_once(self):
+        """The map server sends its last saves while the char server is stopping: they are read all the same."""
+        self.client.ask("set", "Zeny", 777)
+        self.client.ask("item", 501, 7)
+        self.servers.signal("char-server")
+        self.servers.signal("map-server")
+        self.assertEqual(self.servers.ended("map-server"), 0)
+        self.assertEqual(self.servers.ended("char-server"), 0)
+        self.assertEqual(self.saved(), (777, "prontera", 0))
+        self.assertEqual(self.servers.sql("SELECT amount FROM inventory WHERE nameid = 501"), [(7,)])
+        self.assertIn("has disconnected", self.servers.log("char-server"))
+
+    def test_a_map_server_that_plays_on_does_not_hold_it_up(self):
+        self.servers.signal("char-server")
+        start = time.monotonic()
+        self.assertEqual(self.servers.ended("char-server"), 0)
+        self.assertLess(time.monotonic() - start, 9)  # the app gives it 10
+
+    def test_nothing_is_lost_or_torn_when_all_are_killed(self):
+        self.client.ask("set", "Zeny", 4242)
+        self.client.ask("item", 501, 3)
+        self.client.chat("@away on")
+        time.sleep(1.5)
+        for name in ("map-server", "char-server", "login-server"):
+            self.servers.signal(name, signal.SIGKILL)
+            self.servers.ended(name)
+        db = sqlite3.connect(self.servers.db)
+        self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+        db.close()
+        self.assertEqual(self.saved()[:2], (4242, "prontera"))
+        self.assertEqual(self.servers.sql("SELECT amount FROM inventory WHERE nameid = 501"), [(3,)])
+        self.servers.start()
+        self.assertEqual(Client(self.servers, create=False).ask("vitals")[3], 4242)
+
+    def test_a_clean_stop_leaves_one_file(self):
+        self.assertEqual(set(self.servers.stop().values()), {0})
+        self.assertEqual([p.name for p in self.servers.db.parent.iterdir()], ["ragnarok.db"])
+
+
+if __name__ == "__main__":
+    unittest.main()
