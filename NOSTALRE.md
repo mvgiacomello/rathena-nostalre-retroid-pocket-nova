@@ -258,6 +258,8 @@ files we do not use. Our changes carry a `nostalRE` comment:
   sell potions and buff items, smiths dungeon finds or starter gear. With AI
   shops off, no shop merchants spawn (the pass counted open shops only and kept
   adding sitting merchants up to the cap).
+- Classic: AI players past 99 stay a second class (there are no third ones), and Renewal's
+  items in the shared gear pools are passed over without a warning.
 
 ## Building the Android servers
 

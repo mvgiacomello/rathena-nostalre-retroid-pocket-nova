@@ -1137,6 +1137,9 @@ void PopulationEngineDatabase::parseEquipSlotPool(
 			// AegisName string lookup.
 			auto ptr = item_db.searchname(s.c_str());
 			if (!ptr) {
+#ifndef RENEWAL // nostalRE: the pools are for both eras; Renewal's own items are no mistake in Classic
+				return 0;
+#endif
 				this->m_validationError = true;
 				this->invalidWarning(item_node,
 					"Unknown item name '%s' in equipment pool (Job %hu) - entry skipped.\n",

@@ -442,8 +442,10 @@ static uint16_t population_advance_job(uint16_t job_id, int32_t level)
 		return job_id;
 	if ((mapid & JOBL_UPPER) == 0 && static_cast<int32_t>(rnd() % 100) < battle_config.population_engine_trans_pct)
 		mapid |= JOBL_UPPER;
+#ifdef RENEWAL // Classic has no third classes: whoever is past 99 there is 99
 	if (pop_levels::third_class_level(level))
 		mapid |= JOBL_THIRD;
+#endif
 	const int32 advanced = population_job_of_sex(mapid, job_id);
 	return advanced > 0 ? static_cast<uint16_t>(advanced) : job_id;
 }
