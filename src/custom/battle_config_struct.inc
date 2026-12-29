@@ -97,6 +97,9 @@ int32 population_engine_vendor_gear; // nostalRE: shops selling equipment
 int32 population_engine_vendor_cards; // nostalRE: cards in the loot shops marked CardsBySetting
 int32 population_engine_vendor_shift_min_ms; // nostalRE: a vendor shell keeps its stall this long at least
 int32 population_engine_vendor_shift_max_ms; // nostalRE: and this long at most (0 = until its map empties)
+int32 population_engine_companion_bosses; // nostalRE: companions fight MVPs
+int32 population_engine_companion_persist; // nostalRE: they are back when their owner logs in again
+int32 population_engine_companion_instances; // nostalRE: they follow into instances
 int32 population_engine_companion_revive_ms; // nostalRE: a dead companion nobody revives gets up by its owner after this
 int32 population_engine_parties; // nostalRE: shells form the parties of db/population_party.yml
 int32 population_engine_trans_pct; // nostalRE: share of second-class shells that are transcendent

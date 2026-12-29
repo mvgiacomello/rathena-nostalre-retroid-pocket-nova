@@ -1509,6 +1509,12 @@ static bool pop_shell_rest_tick(map_session_data *sd, t_tick now)
 	return true;
 }
 
+/// nostalRE: a companion with this part in the fight?
+static bool pop_companion_is(const map_session_data *sd, pop_companions::Role role)
+{
+	return sd->pop.companion_owner != 0 && sd->pop.companion_role == static_cast<uint8>(role);
+}
+
 static void population_shell_combat_process_tick(map_session_data *sd, t_tick current_tick, bool do_skills)
 {
 	if (sd == nullptr || !sd->state.active)
@@ -1523,7 +1529,9 @@ static void population_shell_combat_process_tick(map_session_data *sd, t_tick cu
 	const bool flag_attack_only = (sd->pop.flags & PSF::AttackOnly) != 0
 		|| sd->sc.getSCE(SC_BERSERK) != nullptr; // Frenzy: auto-attack only, no skills
 	const bool flag_skill_only  = (sd->pop.flags & PSF::SkillOnly)  != 0;
-	const PopulationRoleType shell_role = static_cast<PopulationRoleType>(sd->pop.role);
+	const PopulationRoleType shell_role = pop_companion_is(sd, pop_companions::Role::Tank)
+		? PopulationRoleType::Tank // nostalRE: whatever its class's entry says
+		: static_cast<PopulationRoleType>(sd->pop.role);
 	const int32 pai = battle_config.population_engine_ai;
 
 	// --- PANIC INTERRUPT: emergency hide dodge ---
@@ -1656,7 +1664,8 @@ static void population_shell_combat_process_tick(map_session_data *sd, t_tick cu
 
 	// --- PAI::BossAvoidance ---
 	// Non-tank roles avoid targeting MVP/boss monsters.
-	if ((pai & PAI::BossAvoidance) && pe.target_id != 0 && shell_role != PopulationRoleType::Tank) {
+	// nostalRE: a companion follows its own rule about them (population_engine_companion_bosses)
+	if ((pai & PAI::BossAvoidance) && pe.companion_owner == 0 && pe.target_id != 0 && shell_role != PopulationRoleType::Tank) {
 		TBL_MOB *target_md = map_id2md(static_cast<int>(pe.target_id));
 		if (target_md && (target_md->status.mode & MD_MVP)) {
 			population_shell_target_change(sd, 0);
@@ -2304,19 +2313,38 @@ constexpr int POP_COMPANION_ASSIST_CELLS = 9;  // mobs this close to the owner a
 constexpr int POP_COMPANION_LEASH_CELLS = 12;  // a target further than this from the owner is dropped
 constexpr int POP_COMPANION_FOLLOW_CELLS = 3;  // idle this close to the owner
 constexpr t_tick POP_COMPANION_SCAN_MS = 400;
+constexpr t_tick POP_COMPANION_TAUNT_MS = 1500; // a tank draws one more monster to itself this often
 
 struct PopCompanionScanCtx {
 	map_session_data *shell;
 	const map_session_data *owner;
 	int threat_id = 0, threat_dist = INT_MAX; // nearest mob on the owner
+	int ally_id = 0, ally_dist = INT_MAX;     // nearest mob on another member who can't hold it
 	int near_id = 0, near_dist = INT_MAX;     // nearest mob at all
 };
+
+/// Is the monster on somebody of the party, other than a tank? Those hold theirs.
+static bool pop_companion_mob_on_party(const mob_data *md, const map_session_data *shell)
+{
+	const map_session_data *victim = md->target_id != 0 ? map_id2sd(md->target_id) : nullptr;
+	return victim != nullptr && victim != shell && victim->status.party_id == shell->status.party_id
+		&& !pop_companion_is(victim, pop_companions::Role::Tank);
+}
+
+/// MVPs: a companion fights one that is on its party already, but starts no such fight by itself.
+static bool pop_companion_leaves_alone(const mob_data *md, const map_session_data *shell)
+{
+	if (!(md->status.mode & MD_MVP))
+		return false;
+	return !battle_config.population_engine_companion_bosses
+		|| (md->target_id != shell->id && !pop_companion_mob_on_party(md, shell));
+}
 
 static int32 pop_companion_scan_cb(block_list *bl, va_list ap)
 {
 	mob_data *md = BL_CAST(BL_MOB, bl);
 	PopCompanionScanCtx *ctx = va_arg(ap, PopCompanionScanCtx *);
-	if (md == nullptr || !population_shell_check_target_for_movement(ctx->shell, bl->id))
+	if (md == nullptr || pop_companion_leaves_alone(md, ctx->shell) || !population_shell_check_target_for_movement(ctx->shell, bl->id))
 		return 0;
 	const auto &excluded = ctx->shell->pop.recently_cleared_targets;
 	const auto excluded_it = excluded.find(static_cast<uint32>(bl->id));
@@ -2327,6 +2355,10 @@ static int32 pop_companion_scan_cb(block_list *bl, va_list ap)
 		ctx->threat_id = bl->id;
 		ctx->threat_dist = dist;
 	}
+	if (dist < ctx->ally_dist && pop_companion_mob_on_party(md, ctx->shell)) {
+		ctx->ally_id = bl->id;
+		ctx->ally_dist = dist;
+	}
 	if (dist < ctx->near_dist) {
 		ctx->near_id = bl->id;
 		ctx->near_dist = dist;
@@ -2334,13 +2366,33 @@ static int32 pop_companion_scan_cb(block_list *bl, va_list ap)
 	return 0;
 }
 
-/// The owner's own target comes first, then what is hitting the owner, then whatever is nearby.
+/// A tank draws the monsters on the others to itself, one at a time, the owner's first. Provoke, but for the odds:
+/// it works on the undead and on bosses, which the skill does not, since holding those is what the tank is there for.
+static void population_shell_companion_taunt(map_session_data *sd, const map_session_data *owner, t_tick now)
+{
+	if (!pop_companion_is(sd, pop_companions::Role::Tank) || DIFF_TICK(now, sd->pop.companion_next_taunt) < 0)
+		return;
+	sd->pop.companion_next_taunt = now + POP_COMPANION_SCAN_MS;
+	PopCompanionScanCtx ctx{ sd, owner };
+	map_foreachinrange(pop_companion_scan_cb, sd, POP_COMPANION_ASSIST_CELLS, BL_MOB, &ctx);
+	mob_data *md = map_id2md(ctx.threat_id != 0 ? ctx.threat_id : ctx.ally_id);
+	if (md == nullptr || !battle_check_range(sd, md, POP_COMPANION_ASSIST_CELLS) || !status_check_skilluse(md, sd, 0, 0))
+		return;
+	md->target_id = sd->id;
+	md->state.provoke_flag = sd->id;
+	clif_skill_nodamage(sd, *md, SM_PROVOKE, 10);
+	sd->pop.companion_next_taunt = now + POP_COMPANION_TAUNT_MS;
+}
+
+/// The owner's own target comes first, then what is hitting the owner, then the others, then whatever is nearby.
 static void population_shell_companion_pick_target(map_session_data *sd, const map_session_data *owner, t_tick now)
 {
 	s_population &pe = sd->pop;
 
 	const int owner_target = owner->ud.target != 0 ? owner->ud.target : owner->ud.skilltarget;
-	if (owner_target != 0 && owner_target != static_cast<int>(pe.target_id) && map_id2md(owner_target) != nullptr
+	const mob_data *owner_md = owner_target != 0 ? map_id2md(owner_target) : nullptr;
+	if (owner_md != nullptr && owner_target != static_cast<int>(pe.target_id)
+		&& (battle_config.population_engine_companion_bosses || !(owner_md->status.mode & MD_MVP))
 		&& population_shell_check_target_for_movement(sd, owner_target)) {
 		population_shell_target_change(sd, owner_target);
 		return;
@@ -2360,7 +2412,7 @@ static void population_shell_companion_pick_target(map_session_data *sd, const m
 
 	PopCompanionScanCtx ctx{ sd, owner };
 	map_foreachinrange(pop_companion_scan_cb, owner, POP_COMPANION_ASSIST_CELLS, BL_MOB, &ctx);
-	const int picked = ctx.threat_id != 0 ? ctx.threat_id : ctx.near_id;
+	const int picked = ctx.threat_id != 0 ? ctx.threat_id : ctx.ally_id != 0 ? ctx.ally_id : ctx.near_id;
 	if (picked != 0)
 		population_shell_target_change(sd, picked);
 }
@@ -2376,10 +2428,9 @@ enum class PopCompanionRank { Front, Side, Back };
 
 static PopCompanionRank pop_companion_rank(const map_session_data *sd)
 {
-	const PopulationRoleType role = static_cast<PopulationRoleType>(sd->pop.role);
-	if (role == PopulationRoleType::Tank)
+	if (pop_companion_is(sd, pop_companions::Role::Tank))
 		return PopCompanionRank::Front;
-	if (role == PopulationRoleType::Support)
+	if (pop_companion_is(sd, pop_companions::Role::Healer))
 		return PopCompanionRank::Back;
 	switch (sd->status.weapon) {
 	case W_STAFF: case W_2HSTAFF: case W_BOOK: case W_BOW: case W_MUSICAL: case W_WHIP:
@@ -2644,8 +2695,14 @@ int population_engine_combat_per_tick(map_session_data *sd, bool do_skills)
 	if (pe.companion_owner != 0) {
 		map_session_data *owner = population_engine_companion_owner(sd);
 		if (owner != nullptr && owner->m == sd->m && owner->prev != nullptr) {
-			population_shell_companion_pick_target(sd, owner, current_tick);
-			population_shell_combat_process_tick(sd, current_tick, do_skills);
+			if (owner->state.away) { // nobody plays: they stand down with the owner (away.cpp)
+				if (pe.target_id != 0)
+					population_shell_target_change(sd, 0);
+			} else {
+				population_shell_companion_taunt(sd, owner, current_tick);
+				population_shell_companion_pick_target(sd, owner, current_tick);
+				population_shell_combat_process_tick(sd, current_tick, do_skills);
+			}
 			population_shell_companion_follow(sd, owner, current_tick);
 			if (DIFF_TICK(gettick(), pe.last_move) > 3000)
 				sd->ud.canmove_tick = gettick();

@@ -184,6 +184,11 @@ struct s_population {
 
 	// --- nostalRE: party companion ---
 	uint32 companion_owner = 0;     ///< Shell: char id of the player whose party it joined (0 = plain shell).
+	uint8  companion_role = 0;      ///< Shell: pop_companions::Role while it is one.
+	bool   companion_made = false;  ///< Shell: made for its owner, so it goes when it leaves them.
+	bool   leaving = false;         ///< Shell: the next stale sweep releases it.
+	uint8  companion_recruit = 0;   ///< Player: the role + 1 they recruit once their new party exists (0 = none).
+	t_tick companion_next_taunt = 0; ///< Shell, a tank: when it can draw another monster to itself.
 	int32  companion_pending = 0;   ///< Player: id of the shell waiting for this player's new party (0 = none).
 	uint32 party_join_pending = 0;  ///< Player: id of the shell party waiting for this player's new party (0 = none).
 	bool   party_join_fallback = false; ///< Player: the party named for the camp's leader was taken; theirs is tried.

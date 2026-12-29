@@ -446,7 +446,7 @@ int32 party_recv_info(struct party* sp, uint32 char_id)
 	for( member_id = 0; member_id < MAX_PARTY; ++member_id ) {
 		sd = p->data[member_id].sd;
 
-		if( sd != nullptr && ( sd->pop.companion_pending != 0 || sd->pop.party_join_pending != 0 ) )
+		if( sd != nullptr && ( sd->pop.companion_pending != 0 || sd->pop.party_join_pending != 0 || sd->pop.companion_recruit != 0 ) )
 			population_engine_companion_party_ready( *sd );
 		if( sd != nullptr && sd->party_npc_id != 0 )
 			party_npc_click( *sd );
@@ -479,7 +479,8 @@ bool party_invite( map_session_data& sd, map_session_data *tsd ){
 		return false;
 	}
 
-	if( p->instance_id > 0 && battle_config.instance_block_invite ){
+	// nostalRE: companions may join a party that has an instance
+	if( p->instance_id > 0 && battle_config.instance_block_invite && !( tsd != nullptr && IS_POPULATION_ENGINE_ACCOUNT_ID( tsd->status.account_id ) ) ){
 		clif_party_invite_reply( sd, "", PARTY_REPLY_MEMORIALDUNGEON );
 		return false;
 	}
@@ -1211,10 +1212,10 @@ int32 party_send_logout(map_session_data *sd)
 
 	// nostalRE: a shell leaving the map server (by any path) gives its slot back; a player's companions leave too
 	if( IS_POPULATION_ENGINE_ACCOUNT_ID( sd->status.account_id ) ){
-		population_engine_companion_dismiss( *sd, false, nullptr );
+		population_engine_companion_gone( *sd );
 		return 0;
 	}
-	population_engine_companions_of_owner_leave( *sd );
+	population_engine_companions_of_owner_logout( *sd );
 
 	intif_party_changemap(sd,0);
 	p=party_search(sd->status.party_id);

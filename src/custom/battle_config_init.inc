@@ -30,6 +30,9 @@
 { "population_engine_vendor_cards",&battle_config.population_engine_vendor_cards,0,0,1,}, // nostalRE
 { "population_engine_vendor_shift_min_ms",&battle_config.population_engine_vendor_shift_min_ms,900000,0,INT_MAX,}, // nostalRE
 { "population_engine_vendor_shift_max_ms",&battle_config.population_engine_vendor_shift_max_ms,2700000,0,INT_MAX,}, // nostalRE
+{ "population_engine_companion_bosses",&battle_config.population_engine_companion_bosses,1,0,1,}, // nostalRE
+{ "population_engine_companion_persist",&battle_config.population_engine_companion_persist,1,0,1,}, // nostalRE
+{ "population_engine_companion_instances",&battle_config.population_engine_companion_instances,1,0,1,}, // nostalRE
 { "population_engine_companion_revive_ms",&battle_config.population_engine_companion_revive_ms,60000,1000,INT_MAX,}, // nostalRE
 { "population_engine_max_count",&battle_config.population_engine_max_count,1000,1,30000,},
 { "population_engine_equipment_strict_load",&battle_config.population_engine_equipment_strict_load,0,0,1,},

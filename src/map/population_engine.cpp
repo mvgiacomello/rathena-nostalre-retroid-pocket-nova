@@ -34,6 +34,7 @@
 #include <common/utils.hpp>
 #include "battle.hpp"
 #include "clif.hpp"
+#include "instance.hpp"
 #include "itemdb.hpp"
 #include "log.hpp"
 #include "map.hpp"
@@ -55,6 +56,7 @@
 #include "population_engine/runtime/population_engine_path.hpp"
 #include "population_engine/core/population_manners.hpp"
 #include "population_engine/core/population_levels.hpp"
+#include "population_engine/core/population_companion.hpp"
 
 // Unity-build: all submodule translation units compiled via the factory.
 #include "population_engine/population_engine_factory.cpp"
@@ -920,7 +922,8 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 	struct script_code* init_script, bool skip_arrow, const PopulationEngine* pop_cfg,
 	uint8_t map_category = 0,
 	PopulationDbSource db_source = PopulationDbSource::Main,
-	int16_t map_base_level = -1, int16_t map_job_level = -1);
+	int16_t map_base_level = -1, int16_t map_job_level = -1,
+	const pop_companions::Record* companion = nullptr);
 static std::string generate_bot_name(uint32_t index);
 static std::string generate_population_pc_name(uint32_t index, const PopulationEngine* cfg);
 static int16_t get_random_job_id();
@@ -1140,7 +1143,7 @@ void population_engine_shell_release(map_session_data* sd)
 	// torn down by another path; bail before any further access.
 	if (map_id2bl(sd->id) != sd)
 		return;
-	population_engine_companion_dismiss(*sd, false, nullptr); // nostalRE: while its party id is the real one
+	population_engine_companion_gone(*sd); // nostalRE: while its party id is the real one
 	population_party_detach(*sd); // nostalRE: its place in a shell party is free again
 	sd->status.party_id = 0; // clear fake population party ID before teardown
 	g_pop_chat_next_tick.erase(sd->id);
@@ -1200,7 +1203,8 @@ std::vector<map_session_data*> population_engine_collect_stale_shells()
 	auto it = g_population_engine_pcs.begin();
 	while (it != g_population_engine_pcs.end()) {
 		map_session_data* sd = *it;
-		if (!sd || !population_engine_is_population_pc(sd->id) || !population_engine_combat_shell_ac_ok(sd)) {
+		if (!sd || !population_engine_is_population_pc(sd->id) || !population_engine_combat_shell_ac_ok(sd)
+			|| sd->pop.leaving) { // nostalRE
 			stale.push_back(sd);
 			it = g_population_engine_pcs.erase(it);
 			if (g_population_engine_count.load() > 0)
@@ -1264,6 +1268,7 @@ static uint32_t population_engine_allocate_index()
 /// Returns the number of shells actually spawned.
 /// nostalRE: `party`: the shell is for this place in a shell party: the party's job on the member's cell at
 /// the camp, counted by the quota as `job_hint` all the same (a party takes its members out of the map's budget).
+/// Or, with `party->companion`, it is a player's companion, whom the engine's limit does not keep away.
 static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint = UINT16_MAX,
                                   size_t* tick_budget = nullptr, uint8_t map_category = 0,
                                   bool bypass_existing_check = false, const PopPartySpawn* party = nullptr)
@@ -1308,7 +1313,7 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 	size_t spawned = 0;
 	for (size_t j = 0; j < want; ++j) {
 		// Re-check global limit each iteration (other calls may have consumed slots).
-		if (g_population_engine_count.load() >= max_global)
+		if (g_population_engine_count.load() >= max_global && (party == nullptr || party->companion == nullptr))
 			break;
 
 		// Pre-resolve the equipment/behavior for this slot so vendor placement constraints
@@ -1488,11 +1493,17 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 		else
 			build = nullptr; // nothing to lay it over (no population_engine.yml entry), or a vendor
 
+		// nostalRE: a companion that was here before
+		const pop_companions::Record* returning = party != nullptr && party->companion != nullptr && !party->companion->name.empty()
+			? party->companion : nullptr;
+
 		// Gender (job-locked wins; then YAML Sex; else random).
 		char sex;
 		const char required_sex = get_job_required_sex(job_id);
 		if (required_sex != '\0') {
 			sex = required_sex;
+		} else if (returning != nullptr) {
+			sex = returning->male ? 'M' : 'F';
 		} else if (equipment && equipment->sex_override >= 0) {
 			sex = equipment->sex_override ? 'M' : 'F';
 		} else {
@@ -1505,7 +1516,7 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 
 		// nostalRE: the level comes first, since it decides what the shell can wear.
 		int16_t map_base_level = -1, map_job_level = -1;
-		if (battle_config.population_engine_map_levels)
+		if (battle_config.population_engine_map_levels || (party != nullptr && party->companion != nullptr))
 			population_roll_map_levels(job_id, map_id, map_category, map_base_level, map_job_level, party != nullptr ? party->level : 0);
 
 		// Pick one item randomly from each equipment pool (empty pool = no item in that slot).
@@ -1542,6 +1553,23 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 			garment     = (rnd() % 2 == 0) ? get_random_costume_robe() : 0;
 		}
 
+		if (returning != nullptr) { // nostalRE: what it wore, but for arms it has outgrown
+			const auto wears = [&](pop_companions::Gear place) -> uint16_t {
+				const uint32_t nameid = returning->gear[place];
+				const std::shared_ptr<item_data> item = nameid != 0 && nameid <= UINT16_MAX ? item_db.find(nameid) : nullptr;
+				return item != nullptr && population_item_fits_level(static_cast<uint16_t>(nameid), map_base_level)
+					&& population_job_can_wear(job_id, sex, *item) ? static_cast<uint16_t>(nameid) : 0;
+			};
+			head_top = wears(pop_companions::HeadTop);
+			head_mid = wears(pop_companions::HeadMid);
+			head_bottom = wears(pop_companions::HeadLow);
+			garment = wears(pop_companions::Garment);
+			if (map_base_level <= returning->level && wears(pop_companions::Weapon) != 0) {
+				weapon = wears(pop_companions::Weapon);
+				shield = wears(pop_companions::Shield);
+			}
+		}
+
 		// Unique ID — collision-safe allocation from the 5 M pool.
 		uint32_t index = population_engine_allocate_index();
 		if (index == 0)
@@ -1552,13 +1580,13 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 			map_id, x, y, index, job_id, sex, hair_style,
 			hair_color, weapon, shield, head_top, head_mid, head_bottom,
 			0 /*option*/, cloth_color, garment, init_script, skip_arrow, pop_cfg, map_category, pre_src,
-			map_base_level, map_job_level);
+			map_base_level, map_job_level, party != nullptr ? party->companion : nullptr);
 
 		if (sd) {
 			// nostalRE: the quota counts this, not a stepped-down class or a party's
 			sd->pop.spawn_job = party != nullptr && job_hint != UINT16_MAX ? job_hint : pre_job_id;
 			population_shell_take_personality(sd, build, temperament); // nostalRE
-			if (party != nullptr)
+			if (party != nullptr && party->group != 0)
 				population_party_attach(*sd, party->group, party->member);
 			g_population_engine_pcs.push_back(sd);
 			g_population_engine_count++;
@@ -2175,6 +2203,7 @@ TIMER_FUNC(population_engine_autosummon_timer)
 }
 
 static void pop_companions_maintain(); // nostalRE
+static void pop_companions_return(); // nostalRE
 static bool pop_companion_on_death(map_session_data &shell); // nostalRE
 
 /// Tick a single bot if it qualifies. Called for each block_list within range
@@ -2237,6 +2266,7 @@ TIMER_FUNC(population_engine_global_combat_timer)
 			population_engine_shell_release(s);
 	}
 
+	pop_companions_return(); // nostalRE: when nobody else is on the map too
 	if (g_population_engine_pcs.empty())
 		return 0;
 
@@ -2574,7 +2604,8 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 	struct script_code* init_script, bool skip_arrow, const PopulationEngine* pop_cfg,
 	uint8_t map_category,
 	PopulationDbSource db_source,
-	int16_t map_base_level, int16_t map_job_level)
+	int16_t map_base_level, int16_t map_job_level,
+	const pop_companions::Record* companion)
 {
 	PE_PERF_SCOPE("spawn_shell");
 	if (map_id < 0) {
@@ -2605,7 +2636,15 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 		}
 	}
 
-	std::string name = generate_population_pc_name(index, pop_cfg);
+	std::string name;
+	if (companion != nullptr && !companion->name.empty()) { // nostalRE: one that comes back, as it was
+		name = companion->name;
+		eff_hair = static_cast<uint8_t>(companion->hair);
+		eff_hair_color = companion->hair_color;
+		eff_cloth = companion->clothes_color;
+	} else {
+		name = generate_population_pc_name(index, pop_cfg);
+	}
 	const uint32_t account_id = POPULATION_ENGINE_ACCOUNT_ID_BASE + index;
 	const uint32_t char_id    = POPULATION_ENGINE_CHAR_ID_BASE    + index;
 
@@ -4713,9 +4752,19 @@ void population_engine_combat_shell_stop(map_session_data *sd)
 // A companion is a party member: its damage is its own, so it takes its share of the EXP like a player would
 // (and the share is lost, pc_gainexp), while loot priority on its kills goes to its owner (mob_dead), since a shell
 // cannot use items. It can die. Resurrection and the like work on it as on a player; if nobody revives it, it gets
-// up next to its owner when they change map or after population_engine_companion_revive_ms. Nothing brings
-// companions back after a restart.
+// up next to its owner when they change map or after population_engine_companion_revive_ms.
+//
+// It leaves for good when it is told to (a whispered "bye", expelled) or its owner's party ends for them; otherwise it
+// comes back: after a logout or a restart, or a map it could not enter (runtime/population_companion.cpp).
 // ============================================================
+
+static bool pop_companion_join(map_session_data &owner, party_data &p, map_session_data &shell);
+static pop_companions::Role pop_companion_role_of(const map_session_data &shell);
+static void pop_companion_home_add(map_session_data &owner, const map_session_data &shell);
+static void pop_companion_home_leave(uint32 owner_char_id, int32 shell_id, bool for_good);
+static void pop_companion_home_forget(uint32 owner_char_id);
+static void pop_companion_recruit_now(map_session_data &player, party_data &p);
+static bool pop_companion_make_party(map_session_data &player);
 
 struct PopCompanion {
 	uint32 owner_char_id;
@@ -4729,6 +4778,7 @@ static std::unordered_map<int32, PopCompanion> g_pop_companions; // shell id -> 
 static constexpr int POP_COMPANION_WARP_CELLS = 20;      // further from the owner than this: warp, don't walk
 static constexpr int POP_COMPANION_STUCK_CELLS = 5;      // this far and not moving for
 static constexpr t_tick POP_COMPANION_STUCK_MS = 3000;   // this long: warp too
+static constexpr const char *POP_COMPANION_WAITS = "I can't follow you in there. I'll be here when you're back!";
 
 static void pop_companion_whisper(map_session_data &to, map_session_data &shell, const char *message)
 {
@@ -4935,12 +4985,11 @@ static bool pop_companion_is_available(const map_session_data &shell)
 		&& static_cast<PopulationBehavior>(shell.pop.behavior_base) != PopulationBehavior::Vendor;
 }
 
-/// A map a companion cannot follow to. An instance map is destroyed with shells on it by a path that warps them like
-/// players, and shells cannot take that warp.
+/// A map a companion cannot follow to: it waits outside.
 static bool pop_companion_map_is_closed(int16 m)
 {
 	struct map_data *mapdata = map_getmapdata(m);
-	return mapdata == nullptr || mapdata->instance_id != 0 || mapdata->getMapFlag(MF_BATTLEGROUND)
+	return mapdata == nullptr || (mapdata->instance_id != 0 && !battle_config.population_engine_companion_instances) || mapdata->getMapFlag(MF_BATTLEGROUND)
 		|| mapdata->getMapFlag(MF_PARTYLOCK) || mapdata_flag_gvg(mapdata);
 }
 
@@ -4976,44 +5025,50 @@ bool population_engine_companion_invite(map_session_data &owner, map_session_dat
 		return false;
 	}
 
-	int32 owned = 0;
-	for (const auto &entry : g_pop_companions) {
-		if (entry.second.owner_char_id == owner.status.char_id)
-			++owned;
-	}
-	if (owned >= battle_config.population_engine_companion_max) {
+	if (population_engine_companion_count(owner) >= battle_config.population_engine_companion_max) {
 		clif_party_invite_reply(owner, shell.status.name, PARTY_REPLY_FULL);
 		return false;
 	}
 
-	if (!population_engine_combat_start_session(&shell, PopulationCombatStartMode::AutoCombat, -1, SCSTART_NOAVOID).started) {
-		clif_party_invite_reply(owner, shell.status.name, PARTY_REPLY_REJECTED);
+	shell.pop.companion_role = static_cast<uint8>(pop_companion_role_of(shell));
+	if (!pop_companion_join(owner, *p, shell)) {
+		clif_party_invite_reply(owner, shell.status.name, PARTY_REPLY_FULL);
 		return false;
 	}
+	pop_companion_home_add(owner, shell);
+
+	clif_party_invite_reply(owner, shell.status.name, PARTY_REPLY_ACCEPTED);
+	pop_companion_whisper(owner, shell, "Sure, lead the way!");
+	return true;
+}
+
+/// The shell takes its slot in the player's party and starts to play for them. False: there is no slot.
+static bool pop_companion_join(map_session_data &owner, party_data &p, map_session_data &shell)
+{
+	if (!population_engine_combat_start_session(&shell, PopulationCombatStartMode::AutoCombat, -1, SCSTART_NOAVOID).started)
+		return false;
 	if (pc_issit(&shell)) {
 		pc_setstand(&shell, false);
 		clif_standing(shell);
 	}
 
-	if (!party_companion_add(*p, shell, true)) {
-		clif_party_invite_reply(owner, shell.status.name, PARTY_REPLY_FULL);
+	if (!party_companion_add(p, shell, true))
 		return false;
-	}
 
-	g_pop_companions[shell.id] = PopCompanion{ owner.status.char_id, p->party.party_id, (shell.pop.flags & PSF::Mortal) != 0, 0 };
+	g_pop_companions[shell.id] = PopCompanion{ owner.status.char_id, p.party.party_id, (shell.pop.flags & PSF::Mortal) != 0, 0 };
 	shell.pop.companion_owner = owner.status.char_id;
 	shell.pop.companion_next_scan = 0;
 	shell.pop.behavior = static_cast<uint8_t>(PopulationBehavior::Combat);
 	shell.pop.flags |= PSF::Mortal; // dies like a player; population_engine_on_shell_death keeps it down
+	shell.status.save_point = owner.status.save_point; // where an instance that ends sends it
 	population_shell_target_change(&shell, 0);
 
-	clif_party_invite_reply(owner, shell.status.name, PARTY_REPLY_ACCEPTED);
 	clif_hpmeter_single(owner, shell.id, shell.battle_status.hp, shell.battle_status.max_hp);
-	pop_companion_whisper(owner, shell, "Sure, lead the way!");
 	return true;
 }
 
-void population_engine_companion_dismiss(map_session_data &shell, bool expelled, const char *whisper)
+/// The companion leaves its owner. `for_good`: it is not brought back.
+static void pop_companion_detach(map_session_data &shell, bool expelled, const char *whisper, bool for_good)
 {
 	const auto it = g_pop_companions.find(shell.id);
 	if (it == g_pop_companions.end() && shell.pop.companion_owner == 0) {
@@ -5031,7 +5086,13 @@ void population_engine_companion_dismiss(map_session_data &shell, bool expelled,
 
 	party_companion_clear_slot(shell, c.party_id, expelled ? PARTY_MEMBER_WITHDRAW_EXPEL : PARTY_MEMBER_WITHDRAW_LEAVE);
 
-	// back to a plain shell where it stands: the demand spawn lets it go once the map empties
+	pop_companion_home_leave(c.owner_char_id, shell.id, for_good);
+
+	// back to a plain shell where it stands: the demand spawn lets it go once the map empties. One made for its owner
+	// goes (the stale sweep releases it), and so does one that will be made again, or stands where shells don't live.
+	const struct map_data *mapdata = map_getmapdata(shell.m);
+	shell.pop.leaving = !for_good || shell.pop.companion_made || (mapdata != nullptr && mapdata->instance_id != 0);
+	shell.pop.companion_role = 0;
 	shell.pop.companion_owner = 0;
 	shell.status.party_id = pop_shell_fake_party_id(shell);
 	if (!c.was_mortal)
@@ -5042,7 +5103,7 @@ void population_engine_companion_dismiss(map_session_data &shell, bool expelled,
 	shell.pop.spawn_y = shell.y;
 	population_shell_target_change(&shell, 0);
 
-	if (shell.prev == nullptr || map_id2bl(shell.id) != &shell)
+	if (shell.prev == nullptr || map_id2bl(shell.id) != &shell || shell.pop.leaving)
 		return; // off the map or being released
 	if (pc_isdead(&shell)) {
 		if (c.was_mortal)
@@ -5054,6 +5115,16 @@ void population_engine_companion_dismiss(map_session_data &shell, bool expelled,
 		clif_sitting(shell);
 	}
 	clif_name_area(&shell);
+}
+
+void population_engine_companion_dismiss(map_session_data &shell, bool expelled, const char *whisper)
+{
+	pop_companion_detach(shell, expelled, whisper, true);
+}
+
+void population_engine_companion_gone(map_session_data &shell)
+{
+	pop_companion_detach(shell, false, nullptr, false);
 }
 
 /// The ids of the companions `pred` picks, so the caller can dismiss them while the map changes.
@@ -5068,18 +5139,31 @@ static std::vector<int32> pop_companions_where(Pred pred)
 	return ids;
 }
 
-void population_engine_companions_of_owner_leave(map_session_data &owner)
+static void pop_companions_of_owner_go(map_session_data &owner, bool for_good)
 {
 	owner.pop.companion_pending = 0;
+	owner.pop.companion_recruit = 0;
 	owner.pop.party_join_pending = 0;
 	const uint32 char_id = owner.status.char_id;
 	population_party_unjoin_where(char_id, 0);
 	for (const int32 id : pop_companions_where([char_id](const PopCompanion &c) { return c.owner_char_id == char_id; })) {
 		if (map_session_data *shell = map_id2sd(id); shell != nullptr)
-			population_engine_companion_dismiss(*shell, false, nullptr);
+			pop_companion_detach(*shell, false, nullptr, for_good);
 		else
 			g_pop_companions.erase(id);
 	}
+}
+
+void population_engine_companions_of_owner_leave(map_session_data &owner)
+{
+	pop_companions_of_owner_go(owner, true);
+	population_engine_companions_dismiss_all(owner); // those not on the map now
+}
+
+void population_engine_companions_of_owner_logout(map_session_data &owner)
+{
+	pop_companions_of_owner_go(owner, false);
+	pop_companion_home_forget(owner.status.char_id); // their variables have it
 }
 
 void population_engine_companions_of_party_leave(int party_id)
@@ -5117,6 +5201,14 @@ void population_engine_companion_party_ready(map_session_data &owner)
 		pop_party_join_ready(owner);
 		return;
 	}
+	if (owner.pop.companion_recruit != 0) {
+		if (party_data *p = party_search(owner.status.party_id)) {
+			if (p->party.exp == 0) // as below
+				party_changeoption(&owner, 1, p->party.item);
+			pop_companion_recruit_now(owner, *p);
+		}
+		return;
+	}
 	const int32 id = owner.pop.companion_pending;
 	owner.pop.companion_pending = 0;
 	map_session_data *shell = map_id2sd(id);
@@ -5145,6 +5237,16 @@ bool population_engine_companion_party_failed(map_session_data &owner)
 		owner.pop.party_join_fallback = false;
 		if (map_session_data *leader = g != nullptr ? pop_party_leader_sd(*g) : nullptr)
 			pop_companion_whisper(owner, *leader, "We couldn't make a party for you. Try /organize, then ask us again.");
+		return false;
+	}
+	if (owner.pop.companion_recruit != 0) {
+		if (!owner.pop.party_join_fallback) {
+			owner.pop.party_join_fallback = true;
+			if (pop_companion_make_party(owner))
+				return true;
+		}
+		owner.pop.companion_recruit = 0;
+		owner.pop.party_join_fallback = false;
 		return false;
 	}
 	map_session_data *shell = map_id2sd(owner.pop.companion_pending);
@@ -5178,6 +5280,8 @@ static bool pop_shell_enter_map(map_session_data &shell, int16 m, int16 x, int16
 	if (map_addblock(&shell) != 0)
 		return false;
 	shell.state.debug_remove_map = 0; // as LoadEndAck: the next unit_remove_map counts it off this map's users
+	if (mapdata->instance_id > 0)
+		instance_addusers(mapdata->instance_id);
 	if (mapdata->users++ == 0 && battle_config.dynamic_mobs)
 		map_spawnmobs(m);
 	if (!pc_isinvisible(&shell))
@@ -5186,17 +5290,16 @@ static bool pop_shell_enter_map(map_session_data &shell, int16 m, int16 x, int16
 	return true;
 }
 
-/// Moves a companion next to its owner. If the owner's map will not take it, it goes back where it was; if that fails
-/// too it is off the map, and the stale sweep releases it (population_engine_shell_release dismisses it).
-static void pop_companion_warp_to_owner(map_session_data &shell, const map_session_data &owner)
+/// Moves a companion. If the map will not take it, it goes back where it was; if that fails too it is off the map, and
+/// the stale sweep releases it (population_engine_companion_gone).
+static void pop_companion_move(map_session_data &shell, int16 m, int16 x, int16 y)
 {
-	int16 x = owner.x, y = owner.y;
-	map_search_freecell(nullptr, owner.m, &x, &y, 2, 2, 1);
-
 	const int16 old_m = shell.m, old_x = shell.x, old_y = shell.y;
 	population_shell_target_change(&shell, 0);
+	if (const struct map_data *mapdata = map_getmapdata(old_m); mapdata != nullptr && mapdata->instance_id > 0)
+		instance_delusers(mapdata->instance_id); // before it is counted off, as pc_setpos does
 	unit_remove_map_pc(&shell, CLR_TELEPORT);
-	if (!pop_shell_enter_map(shell, owner.m, x, y)) {
+	if (!pop_shell_enter_map(shell, m, x, y)) {
 		pop_shell_enter_map(shell, old_m, old_x, old_y);
 		return;
 	}
@@ -5208,6 +5311,31 @@ static void pop_companion_warp_to_owner(map_session_data &shell, const map_sessi
 		party_companion_moved(shell);
 }
 
+static void pop_companion_warp_to_owner(map_session_data &shell, const map_session_data &owner)
+{
+	int16 x = owner.x, y = owner.y;
+	map_search_freecell(nullptr, owner.m, &x, &y, 2, 2, 1);
+	pop_companion_move(shell, owner.m, x, y);
+}
+
+bool population_engine_shell_warp(map_session_data &shell, uint16 mapindex, int32 x, int32 y)
+{
+	const struct map_data *here = map_getmapdata(shell.m);
+	if (shell.prev == nullptr || here == nullptr
+		|| (here->instance_id == 0 && !population_engine_shell_in_player_party(&shell)))
+		return false;
+	const int16 m = map_mapindex2mapid(mapindex);
+	if (m < 0)
+		return true; // it stays: pop_companions_maintain takes it to its owner
+	int16 to_x = static_cast<int16>(x), to_y = static_cast<int16>(y);
+	if ((to_x <= 0 && to_y <= 0) || map_getcell(m, to_x, to_y, CELL_CHKNOPASS)) {
+		const bool anywhere = to_x <= 0 && to_y <= 0;
+		map_search_freecell(nullptr, m, &to_x, &to_y, anywhere ? -1 : 5, anywhere ? -1 : 5, 1);
+	}
+	pop_companion_move(shell, m, to_x, to_y);
+	return true;
+}
+
 /// Nobody revived it: it gets up next to its owner, like a player back from their save point.
 static void pop_companion_revive_at_owner(map_session_data &shell, const map_session_data &owner, PopCompanion &c)
 {
@@ -5217,6 +5345,8 @@ static void pop_companion_revive_at_owner(map_session_data &shell, const map_ses
 	shell.ud.canact_tick = 0;
 	pop_companion_warp_to_owner(shell, owner);
 }
+
+#include "population_engine/runtime/population_companion.cpp"
 
 /// The part of a companion's life the proximity tick cannot do: it only runs for shells near a player.
 static void pop_companions_maintain()
@@ -5243,7 +5373,8 @@ static void pop_companions_maintain()
 			ARR_FIND(0, MAX_PARTY, slot, p->data[slot].sd == shell);
 		if (owner == nullptr || owner->status.party_id != c.party_id || slot == MAX_PARTY
 			|| shell->status.party_id != c.party_id) {
-			population_engine_companion_dismiss(*shell, false, nullptr);
+			// only another party, or none, is an end; with the right one it is made again
+			pop_companion_detach(*shell, false, nullptr, owner != nullptr && owner->status.party_id != c.party_id);
 			continue;
 		}
 		if (owner->prev == nullptr || owner->state.warping || shell->prev == nullptr)
@@ -5256,7 +5387,7 @@ static void pop_companions_maintain()
 				continue; // both down: it waits with its owner
 			if (owner->m != shell->m || DIFF_TICK(now, c.died_at) >= battle_config.population_engine_companion_revive_ms) {
 				if (pop_companion_map_is_closed(owner->m))
-					population_engine_companion_dismiss(*shell, false, "I can't follow you in there. Invite me again when you're back!");
+					pop_companion_detach(*shell, false, POP_COMPANION_WAITS, false);
 				else
 					pop_companion_revive_at_owner(*shell, *owner, c);
 			}
@@ -5266,7 +5397,7 @@ static void pop_companions_maintain()
 
 		if (owner->m != shell->m) {
 			if (pop_companion_map_is_closed(owner->m))
-				population_engine_companion_dismiss(*shell, false, "I can't follow you in there. Invite me again when you're back!");
+				pop_companion_detach(*shell, false, POP_COMPANION_WAITS, false);
 			else
 				pop_companion_warp_to_owner(*shell, *owner);
 			continue;
@@ -5276,6 +5407,9 @@ static void pop_companions_maintain()
 			&& DIFF_TICK(now, shell->pop.last_move) > POP_COMPANION_STUCK_MS;
 		if (dist > POP_COMPANION_WARP_CELLS || stuck)
 			pop_companion_warp_to_owner(*shell, *owner);
+		else if (shell->pop.target_id == 0 && shell->ud.skilltimer == INVALID_TIMER && !owner->state.away
+			&& pop_companion_outgrown(*shell, *owner))
+			pop_companion_detach(*shell, false, nullptr, false);
 	}
 }
 

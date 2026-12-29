@@ -6972,6 +6972,9 @@ enum e_setpos pc_setpos(map_session_data* sd, uint16 mapindex, int32 x, int32 y,
 		return SETPOS_MAPINDEX;
 	}
 
+	if( IS_POPULATION_ENGINE_ACCOUNT_ID( sd->status.account_id ) && population_engine_shell_warp( *sd, mapindex, x, y ) )
+		return SETPOS_OK; // nostalRE
+
 	if ( sd->state.autotrade && (sd->vender_id || sd->buyer_id) ) // Player with autotrade just causes clif glitch! @ FIXME
 		return SETPOS_AUTOTRADE;
 

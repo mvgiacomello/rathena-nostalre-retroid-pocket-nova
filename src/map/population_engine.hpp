@@ -88,8 +88,22 @@ bool population_engine_companion_invite(map_session_data &owner, map_session_dat
 /// to the owner first. A shell party's member leaves the player's party and stays with its own. Does nothing for a
 /// shell in no player's party.
 void population_engine_companion_dismiss(map_session_data &shell, bool expelled, const char *whisper);
-/// `owner` is leaving their party or the server: their companions leave too, and a shell party they joined.
+/// The shell is leaving the map server, by any path: a companion among them is made again for its owner.
+void population_engine_companion_gone(map_session_data &shell);
+/// `owner` is leaving their party: their companions leave too, and a shell party they joined.
 void population_engine_companions_of_owner_leave(map_session_data &owner);
+/// `owner` is leaving the server: their companions go too, and are back when they are.
+void population_engine_companions_of_owner_logout(map_session_data &owner);
+/// How many companions the player has, those waiting outside a map included.
+int32_t population_engine_companion_count(map_session_data &owner);
+void population_engine_companions_dismiss_all(map_session_data &owner);
+/// Someone new joins the player's party (made for them when they have none, so a moment later): `role` 0 hits, 1 holds
+/// the monsters, 2 heals. Script commands use the numbers (src/custom/script.inc).
+enum class PopRecruit : int32_t { Ok, Off, Enough, PartyFull, NotHere, Busy };
+PopRecruit population_engine_companion_recruit(map_session_data &player, int32_t role);
+/// pc_setpos for a shell in a player's party or on an instance map: there is no client to finish the warp, so it is
+/// moved at once. False: another shell, which this is not for.
+bool population_engine_shell_warp(map_session_data &shell, uint16_t mapindex, int32_t x, int32_t y);
 /// Party `party_id` is broken: its companions and shell party members leave.
 void population_engine_companions_of_party_leave(int party_id);
 /// party_recv_info took the char-server's member list: put this party's companions back in free slots.

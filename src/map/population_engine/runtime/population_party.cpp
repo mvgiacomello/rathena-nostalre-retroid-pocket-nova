@@ -75,6 +75,7 @@ struct PopPartySpawn {
 	int16 x = 0, y = 0;
 	std::string build;
 	int32_t level = 0;
+	const pop_companions::Record *companion = nullptr; ///< for a player's party instead (population_companion.cpp): no group
 };
 
 static std::map<uint32, PopPartyGroup> g_pop_parties; // id -> party
