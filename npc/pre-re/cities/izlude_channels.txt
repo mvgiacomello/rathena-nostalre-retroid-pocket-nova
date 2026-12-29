@@ -1,0 +1,11 @@
+//===== nostalRE =============================================
+//= Classic takes Renewal's Izlude (the client data has no other), and that comes with an official who sends players to
+//= copies of the town. Classic fills none of them: no shops, no Kafra, no monsters outside. So he stays away.
+//============================================================
+-	script	izlude_channels	-1,{
+	end;
+
+OnInit:
+	disablenpc "Channel Warp Official";
+	end;
+}

@@ -210,7 +210,8 @@ morocc,281,178,2	script	Cetsu#magum	97,{
 	close;
 }
 
-izlude_in,173,88,2	script	Nain#magum	102,{
+// nostalRE: was 173,88, a house no door of the renewal Izlude leads to
+izlude_in,127,171,2	script	Nain#magum	102,{
 	if (dmdswrd_Q2 == 4) {
 		mes "[Nain]";
 		mes "It doesn't matter how";
