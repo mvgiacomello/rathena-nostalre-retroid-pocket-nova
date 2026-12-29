@@ -242,6 +242,7 @@ int32 str_hash[SCRIPT_HASH_SIZE];
 static DBMap* scriptlabel_db = nullptr; // const char* label_name -> int32 script_pos
 static DBMap* userfunc_db = nullptr; // const char* func_name -> struct script_code*
 static int32 parse_options = 0;
+static bool parse_books_instance = false; // nostalRE: script_code::books_instance of the script being parsed
 DBMap* script_get_label_db(void) { return scriptlabel_db; }
 DBMap* script_get_userfunc_db(void) { return userfunc_db; }
 
@@ -967,6 +968,8 @@ const char* parse_callfunc(const char* p, int32 require_paren, int32 is_custom)
 	func = add_word(p);
 	if( str_data[func].type == C_FUNC ){
 		// buildin function
+		if( strcmp( get_str(func), "instance_create" ) == 0 || strcmp( get_str(func), "instance_check_party" ) == 0 )
+			parse_books_instance = true;
 		add_scriptl(func);
 		add_scriptc(C_ARG);
 		arg = buildin_func[str_data[func].val].arg;
@@ -2483,6 +2486,7 @@ struct script_code* parse_script_( const char *src, const char *file, int32 line
 	parser_current_src = src;
 	parser_current_file = file;
 	parser_current_line = line;
+	parse_books_instance = false;
 
 	if( src == nullptr )
 		return nullptr;// empty script
@@ -2658,6 +2662,7 @@ struct script_code* parse_script_( const char *src, const char *file, int32 line
 	code->script_size = script_size;
 	code->local.vars = nullptr;
 	code->local.arrays = nullptr;
+	code->books_instance = parse_books_instance;
 	return code;
 }
 
@@ -22080,6 +22085,12 @@ BUILDIN_FUNC(instance_check_party)
 		}
 		
 		if (sd->state.autotrade) {
+			continue;
+		}
+
+		// nostalRE: a companion counts as a member; it is the players' levels the instance is for
+		if (IS_POPULATION_ENGINE_ACCOUNT_ID(sd->status.account_id)) {
+			count++;
 			continue;
 		}
 	

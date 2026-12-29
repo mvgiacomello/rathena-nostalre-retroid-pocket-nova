@@ -12,6 +12,7 @@ struct block_list;
 class map_session_data;
 struct party;
 struct item;
+struct npc_data;
 
 #define MAX_PARTY_BOOKING_JOBS 6
 #define MAX_PARTY_BOOKING_RESULTS 10
@@ -62,6 +63,7 @@ struct party_data* party_searchname(const char* str);
 int32 party_getmemberid(const party_data* p, const map_session_data* sd);
 map_session_data* party_getavailablesd(const party_data *p);
 
+bool party_for_instance( map_session_data& sd, const npc_data& nd );
 int32 party_create( map_session_data& sd, char *name, int32 item, int32 item2 );
 void party_created(uint32 account_id,uint32 char_id,int32 fail,int32 party_id,char *name);
 int32 party_request_info(int32 party_id, uint32 char_id);

@@ -78,6 +78,10 @@ OnWhisperGlobal:
 			}
 		}
 	}
+	else if (.@c$ == "partyname") // and does the player lead it?
+		.@out$ = getpartyname(getcharid(1)) + "|" + is_party_leader();
+	else if (.@c$ == "end_instance")
+		instance_destroy instance_id(IM_PARTY);
 	else if (.@c$ == "kill") // a unit, at once
 		unitkill atoi(.@a$);
 	else if (.@c$ == "npc") // an NPC's id, by its unique name

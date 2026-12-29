@@ -25,6 +25,7 @@
 #include "log.hpp"
 #include "mapreg.hpp"
 #include "mob.hpp"
+#include "npc.hpp"
 #include "pc.hpp"
 #include "pc_groups.hpp"
 #include "population_engine.hpp"
@@ -165,6 +166,43 @@ int32 party_create( map_session_data& sd, char *name, int32 item, int32 item2 ){
 	return 1;
 }
 
+static bool party_ask_for_npc( map_session_data& sd ){
+	char name[NAME_LENGTH];
+
+	// char_name_letters holds for party names too: letters, digits and spaces
+	if( sd.party_npc_renamed )
+		safesnprintf( name, sizeof( name ), "Party %u", sd.status.char_id );
+	else
+		safesnprintf( name, sizeof( name ), "%.17s Party", sd.status.name );
+
+	return party_create( sd, name, 0, 0 ) == 1;
+}
+
+/// nostalRE: a player in no party clicked an NPC that books instances: makes a party of one for them. The click goes on
+/// when the party exists. False: there is nothing to wait for, and the NPC says itself what it wants.
+bool party_for_instance( map_session_data& sd, const npc_data& nd ){
+	if( !battle_config.instance_party_of_one || sd.status.party_id != 0 || sd.party_creating || sd.party_joining
+		|| !pc_has_permission( &sd, PC_PERM_PARTY ) || map_getmapflag( sd.m, MF_PARTYLOCK ) )
+		return false;
+
+	sd.party_npc_id = nd.id;
+	sd.party_npc_renamed = false;
+	if( party_ask_for_npc( sd ) )
+		return true;
+	sd.party_npc_id = 0;
+
+	return false;
+}
+
+/// nostalRE: the party is there, or could not be made: the click goes on either way.
+static void party_npc_click( map_session_data& sd ){
+	npc_data* nd = map_id2nd( sd.party_npc_id );
+
+	sd.party_npc_id = 0;
+	if( nd != nullptr && sd.prev != nullptr && sd.npc_id == 0 && nd->u.scr.script != nullptr && npc_checknear( &sd, nd ) != nullptr )
+		run_script( nd->u.scr.script, 0, sd.id, nd->id );
+}
+
 void party_created(uint32 account_id,uint32 char_id,int32 fail,int32 party_id,char *name)
 {
 	map_session_data *sd;
@@ -181,6 +219,16 @@ void party_created(uint32 account_id,uint32 char_id,int32 fail,int32 party_id,ch
 
 	if( fail && population_engine_companion_party_failed( *sd ) )
 		return; // nostalRE: asked again under another name
+
+	if( fail && sd->party_npc_id != 0 ){ // nostalRE
+		if( !sd->party_npc_renamed ){
+			sd->party_npc_renamed = true;
+			if( party_ask_for_npc( *sd ) )
+				return;
+		}
+		party_npc_click( *sd );
+		return;
+	}
 
 	if( !fail ) {
 		sd->status.party_id = party_id;
@@ -400,6 +448,8 @@ int32 party_recv_info(struct party* sp, uint32 char_id)
 
 		if( sd != nullptr && ( sd->pop.companion_pending != 0 || sd->pop.party_join_pending != 0 ) )
 			population_engine_companion_party_ready( *sd );
+		if( sd != nullptr && sd->party_npc_id != 0 )
+			party_npc_click( *sd );
 	}
 
 	return 0;

@@ -31,6 +31,7 @@
 #include "map.hpp"
 #include "mob.hpp"
 #include "navi.hpp"
+#include "party.hpp"
 #include "pc.hpp"
 #include "pet.hpp"
 #include "population_engine.hpp"
@@ -2280,6 +2281,9 @@ int32 npc_click(map_session_data* sd, npc_data* nd)
 #endif
 			break;
 		case NPCTYPE_SCRIPT:
+			if( nd->u.scr.script != nullptr && nd->u.scr.script->books_instance && party_for_instance( *sd, *nd ) ){
+				break; // nostalRE: party_recv_info clicks again
+			}
 			run_script(nd->u.scr.script,0,sd->id,nd->id);
 			break;
 		case NPCTYPE_TOMB:

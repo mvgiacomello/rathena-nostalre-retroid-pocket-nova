@@ -59,6 +59,10 @@ Summary:
   them, and it earns nothing. Any act of the player ends it, as does logging out: a walk,
   an attack, a skill, an item, a click on an NPC, another command. Talk does not, nor do
   the packets a client sends by itself. HP and SP come back meanwhile, as when sitting still.
+- Instances for one: no NPC asks for a second party member (Endless Tower, Orc's Memory,
+  Nidhoggur's Nest, Sealed Shrine did), and a click on an NPC that books instances makes a
+  party of one for a player who has none (`instance_party_of_one`, on;
+  `party_for_instance`, `src/map/party.cpp`). The script parser marks those NPCs.
 - Job Master offers the 4th job change: its check kept the transcendent bit,
   which no 4th job's class has, so no transcendent 3rd job got the option.
 

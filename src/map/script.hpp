@@ -297,6 +297,7 @@ struct script_code {
 	unsigned char* script_buf;
 	struct reg_db local;
 	uint16 instances;
+	bool books_instance; // nostalRE: it makes an instance or checks the party for one (party_for_instance)
 };
 
 struct script_stack {

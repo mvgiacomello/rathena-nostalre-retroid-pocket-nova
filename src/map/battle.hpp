@@ -735,6 +735,7 @@ struct Battle_Config
 	int32 instance_block_leaderchange;
 	int32 instance_block_invite;
 	int32 instance_block_expulsion;
+	int32 instance_party_of_one; // nostalRE
 	// 4th Jobs Stuff
 	int32 trait_points_job_change;
 	int32 use_traitpoint_table;

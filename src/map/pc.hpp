@@ -726,6 +726,8 @@ public:
 
 	bool party_creating; // whether the char is requesting party creation
 	bool party_joining; // whether the char is accepting party invitation
+	int32 party_npc_id; // nostalRE: the NPC whose click goes on once the party made for it exists (party_for_instance)
+	bool party_npc_renamed; // nostalRE: that party's first name was taken
 	int32 party_invite, party_invite_account; // for handling party invitation (holds party id and account id)
 	int32 adopt_invite; // Adoption
 
