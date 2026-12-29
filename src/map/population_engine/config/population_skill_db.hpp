@@ -51,6 +51,18 @@ enum class PopSkillCondition : uint8_t {
 	AfterSkill          = 32, ///< Shell's previous successful cast matches cond_value_str skill name. Enables sequential combos (e.g. Frostnova → Thunder Storm). cond_sc_resolved holds resolved skill ID.
 	DamagedGt           = 33, ///< Shell received a single hit larger than (cond_value_num % of max HP). E.g. CondValue:10 triggers when hit by >10% max HP in one blow.
 	SkillUsed           = 34, ///< A specific skill (cond_value_str) was used against this shell within the last 3 seconds. Mirrors mob_skill_db `skillused`. cond_sc_resolved holds resolved skill ID.
+	EnemyIsPlayer       = 35, ///< nostalRE: target is a player (BL_PC), so a skill like Dispell is kept for PvP.
+	AllyDead            = 36, ///< nostalRE: a dead ally lies in skill range (Resurrection).
+	AllySpBelow         = 37, ///< nostalRE: an ally in skill range has SP% < cond_value_num and less SP than half the shell's (Soul Exchange).
+	AllySpLow           = 38, ///< nostalRE: an ally in skill range has SP% < cond_value_num (Magnificat for a member resting).
+};
+
+/// nostalRE: what a skill is for, which the scored picker (population_engine_scored_skills) weighs by.
+/// Auto: worked out from the skill (no damage: debuff; splash or ground: aoe; else damage).
+/// Melee is the basic attack; it is never a skill's kind, only a key in a personality's Prefers.
+enum class PopSkillKind : uint8_t {
+	Auto = 0, Damage, Aoe, Heal, Buff, Debuff, Defend, Escape, Melee,
+	Count
 };
 
 /// One skill entry from population_skill_db.yml.
@@ -67,4 +79,5 @@ struct s_pop_skill_entry {
 	uint8_t  cond_value_num = 0; ///< Numeric threshold (HP%, SP%, cell count, zone id)
 	std::string cond_value_str;  ///< SC name for status conditions (e.g. "stun")
 	std::shared_ptr<expanded_ai::ExpandedCondition> expanded; ///< Set when condition == Expanded; null otherwise.
+	PopSkillKind kind = PopSkillKind::Auto; ///< nostalRE: YAML Kind:, for the scored picker
 };

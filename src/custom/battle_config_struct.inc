@@ -83,10 +83,23 @@ int32 population_engine_autosummon_batch_size;
 int32 population_engine_ai;
 int32 population_engine_enable; // nostalRE: master switch
 int32 population_engine_map_levels; // nostalRE: autosummoned shells take their level from their map
+int32 population_engine_scored_skills; // nostalRE: shells weigh their skills (and basic attack) instead of rotating them
 int32 population_engine_demand_spawn; // nostalRE: shells only on maps a player is on
 int32 population_engine_demand_grace_ms; // nostalRE: keep a vacated map's shells this long
 int32 population_engine_density_pct; // nostalRE: scales spawn table counts
 int32 population_engine_companion_max; // nostalRE: shells one player can have in their party
+int32 population_engine_vendor_pct; // nostalRE: shops per town, % of each placement's MaxVendors
+int32 population_engine_vendor_price_pct; // nostalRE: shell shop prices, % of what the yml gives
+int32 population_engine_vendor_towns; // nostalRE: towns with shops: 0 capital, 1 + main towns, 2 + minor towns
+int32 population_engine_vendor_loot; // nostalRE: shops selling monster drops
+int32 population_engine_vendor_supplies; // nostalRE: shops selling potions, buff items, ammo
+int32 population_engine_vendor_gear; // nostalRE: shops selling equipment
+int32 population_engine_vendor_cards; // nostalRE: cards in the loot shops marked CardsBySetting
+int32 population_engine_vendor_shift_min_ms; // nostalRE: a vendor shell keeps its stall this long at least
+int32 population_engine_vendor_shift_max_ms; // nostalRE: and this long at most (0 = until its map empties)
+int32 population_engine_companion_revive_ms; // nostalRE: a dead companion nobody revives gets up by its owner after this
+int32 population_engine_parties; // nostalRE: shells form the parties of db/population_party.yml
+int32 population_engine_trans_pct; // nostalRE: share of second-class shells that are transcendent
 /// Daily cycle: 0=off, 1=on. When enabled, town shells switch behavior by server hour:
 ///   06:00-17:59 = configured behavior, 18:00-21:59 = Social, 22:00-05:59 = Sit.
 ///   Field/dungeon shells always use their configured behavior.
@@ -98,3 +111,5 @@ int32 population_engine_vending_enable;
 /// global in population_engine.cpp. This field signals that a custom pool was configured (1=yes,0=no).
 int32 population_engine_arena_custom_pool;
 int32 population_engine_path_attempts;
+/// nostalRE: picking up one floor item takes every item within this many cells of it (0: off)
+int32 pickup_area;

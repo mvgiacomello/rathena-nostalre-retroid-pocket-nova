@@ -33,6 +33,7 @@
 #include "navi.hpp"
 #include "pc.hpp"
 #include "pet.hpp"
+#include "population_engine.hpp"
 #include "script.hpp" // script_config
 
 using namespace rathena;
@@ -1903,6 +1904,12 @@ int32 npc_touch_areanpc(map_session_data* sd, int16 m, int16 x, int16 y, npc_dat
 	nullpo_retr(0, sd);
 	nullpo_retr(0, nd);
 
+	// nostalRE: a party companion follows its owner by its own warp (pop_companions_maintain). A portal would pc_setpos
+	// it off the map to wait for a client it does not have, and an OnTouch script would run for a shell.
+	// A shell party's member stays on its party's map: a roamer walking over a portal would be gone from the party.
+	if (population_engine_is_companion(sd) || sd->pop.party_group != 0)
+		return 1;
+
 	if (nd->is_invisible)
 		return 1; // a npc was found, but it is disabled
 	if (npc_is_cloaked(nd, sd))
@@ -1934,10 +1941,6 @@ int32 npc_touch_areanpc(map_session_data* sd, int16 m, int16 x, int16 y, npc_dat
 	case NPCTYPE_WARP:
 		if ((!nd->trigger_on_hidden && (pc_ishiding(sd) || sd->sc.getSCE(SC_CAMOUFLAGE))) || pc_isdead(sd))
 			break; // hidden or dead chars cannot use warps
-		// nostalRE: a party companion follows its owner; with no client to finish pc_setpos, a portal would leave it
-		// off the map for the stale sweep
-		if (sd->pop.companion_owner != 0)
-			break;
 		if (!pc_job_can_entermap((enum e_job)sd->status.class_, map_mapindex2mapid(nd->u.warp.mapindex), pc_get_group_level(sd)))
 			break;
 		if (sd->count_rewarp > 10) {

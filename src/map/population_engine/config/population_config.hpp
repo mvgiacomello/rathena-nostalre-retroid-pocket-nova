@@ -94,6 +94,8 @@ class PopulationEngineDatabase : public TypesafeYamlDatabase<uint16_t, Populatio
 	bool m_auto_arena_pool = false;
 
 	ryml::NodeRef warnAnchorForJob(const ryml::NodeRef& node);
+	/// nostalRE: VendorKeys: {key: weight, ...} into `out` (weight 0 drops the key).
+	void parseVendorKeys(const ryml::NodeRef& node, std::vector<std::pair<std::string, uint32_t>>& out);
 	void markInvalidItem(const ryml::NodeRef& node, const char* yaml_key, uint16_t job_id, uint16_t bad_id);
 	bool parseOptionalIntRange(const ryml::NodeRef& node, const std::string& key, int16_t& out_min, int16_t& out_max, uint16_t job_id);
 	void readUInt16FirstKey(const ryml::NodeRef& node, std::initializer_list<const char*> keys, uint16_t& out);
@@ -127,10 +129,16 @@ public:
 	/// Set after construction; pass the shared-templates DB so parseBodyNode
 	/// can fall back for unknown GearSet:/Profile: references.
 	void set_shared_source(const PopulationEngineDatabase* src) { m_shared_source = src; }
+	/// nostalRE: a gear set by name, for personality builds (GearSet:); nullptr if unknown.
+	const PopulationGearSet* gear_set(const std::string& name) const { return find_gear_set(name); }
 };
 
 class PopulationSkillDatabase : public YamlDatabase {
 	std::unordered_map<uint16_t, std::vector<s_pop_skill_entry>> jobs_;
+	/// nostalRE: entries with a Name: are skill sets a personality build picks (SkillSet:); the job's
+	/// unnamed entry stays its default.
+	std::unordered_map<std::string, std::vector<s_pop_skill_entry>> sets_;
+	std::unordered_map<std::string, uint16_t> set_jobs_; ///< nostalRE: the JobId a named set was written for
 
 public:
 	PopulationSkillDatabase();
@@ -138,7 +146,12 @@ public:
 	const std::string getDefaultLocation() override;
 	uint64 parseBodyNode(const ryml::NodeRef& node) override;
 	const std::vector<s_pop_skill_entry>* find(uint16_t job_id) const;
+	/// A named skill set (nullptr if none has that Name:).
+	const std::vector<s_pop_skill_entry>* find_set(const std::string& name) const;
 	size_t job_count() const;
+	/// nostalRE: the job a named skill set is for (0 if none has that Name:).
+	uint16_t set_job(const std::string& name) const;
+	size_t set_count() const { return sets_.size(); }
 };
 
 class PopulationVendorDatabase : public YamlDatabase {
@@ -147,6 +160,8 @@ class PopulationVendorDatabase : public YamlDatabase {
 	/// VendorPlacement: blocks during parseBodyNode. If multiple vendor entries name
 	/// the same Map, the last one parsed wins (a warning is emitted).
 	std::unordered_map<std::string, PopulationVendorPlacement> placements_by_map_;
+
+	void parsePlacements(const ryml::NodeRef& vp_node, const std::string& source);
 
 public:
 	PopulationVendorDatabase();

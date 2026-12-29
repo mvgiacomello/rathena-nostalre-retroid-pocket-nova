@@ -10,6 +10,8 @@
 #include "../config/population_yaml_types.hpp"
 #include "../core/population_engine_core.hpp"
 #include "population_shell_runtime.hpp"
+#include "population_party.hpp" // nostalRE
+#include "../core/population_manners.hpp" // nostalRE
 
 #include <algorithm>
 #include <cmath>
@@ -257,13 +259,15 @@ struct PopAllySearchCtx {
 	bool              want_has_status; ///< true=find ally WITH status, false=WITHOUT
 	int               best_hp_pct;     ///< Tracks lowest HP% seen (100=no winner yet)
 	map_session_data *result;          ///< Best ally found (nullptr if none)
+	bool              sp_any = false;  ///< nostalRE: AllySpLow: low SP is enough, whatever the shell's own
 };
 
 /// Scan callback: finds the living ally with the lowest HP% below hp_threshold.
 /// nostalRE: a companion spends its heals and buffs on its party, not on the shells around it.
 static bool pop_companion_ignores_ally(const map_session_data *shell, const map_session_data *ally)
 {
-	return shell->pop.companion_owner != 0 && shell->status.party_id != ally->status.party_id;
+	return (shell->pop.companion_owner != 0 && shell->status.party_id != ally->status.party_id)
+		|| population_party_ignores_ally(shell, ally); // a party member's are for its party too
 }
 
 static int32 pop_ally_hp_scan_cb(block_list *bl, va_list ap)
@@ -299,6 +303,7 @@ static int32 pop_pack_share_target_cb(block_list *bl, va_list ap)
 	if (ally->id == source_id) return 0;
 	if (!ally->state.population_combat) return 0;
 	if (ally->pop.companion_owner != 0) return 0; // nostalRE: picks its targets around its owner
+	if (population_party_holds(ally)) return 0; // nostalRE: at its party's camp
 	if (!ally->state.active || ally->state.warping) return 0;
 	if (status_isdead(*ally)) return 0;
 	// Only share with idle shells (no current target).
@@ -376,6 +381,47 @@ static int32 pop_ally_status_scan_cb(block_list *bl, va_list ap)
 	return 0;
 }
 
+/// nostalRE: scan callback: finds a dead ally (ally_dead), for Resurrection.
+static int32 pop_ally_dead_scan_cb(block_list *bl, va_list ap)
+{
+	map_session_data *ally = BL_CAST(BL_PC, bl);
+	if (!ally) return 0;
+	PopAllySearchCtx *ctx = va_arg(ap, PopAllySearchCtx*);
+	if (ally->id == ctx->shell->id) return 0;
+	if (pop_companion_ignores_ally(ctx->shell, ally)) return 0;
+	if (!ally->state.population_combat
+	    && !population_engine_arena_is_ally(ctx->shell, ally))
+		return 0;
+	if (!ally->state.active || ally->state.warping) return 0;
+	if (!pc_isdead(ally)) return 0;
+	ctx->result = ally;
+	return 1; // take the first one
+}
+
+/// nostalRE: scan callback: finds the living ally with the lowest SP% below hp_threshold (ally_sp_below) who
+/// would gain from Soul Exchange, which in Renewal leaves the target with half the caster's SP.
+static int32 pop_ally_sp_scan_cb(block_list *bl, va_list ap)
+{
+	map_session_data *ally = BL_CAST(BL_PC, bl);
+	if (!ally) return 0;
+	PopAllySearchCtx *ctx = va_arg(ap, PopAllySearchCtx*);
+	if (ally->id == ctx->shell->id) return 0;
+	if (pop_companion_ignores_ally(ctx->shell, ally)) return 0;
+	if (!ally->state.population_combat
+	    && !population_engine_arena_is_ally(ctx->shell, ally))
+		return 0;
+	if (!ally->state.active || ally->state.warping) return 0;
+	if (status_isdead(*ally)) return 0;
+	if (ally->battle_status.max_sp == 0) return 0;
+	if (!ctx->sp_any && ally->battle_status.sp >= ctx->shell->battle_status.sp / 2) return 0;
+	const int pct = static_cast<int>(static_cast<uint64>(ally->battle_status.sp) * 100 / ally->battle_status.max_sp);
+	if (pct < ctx->hp_threshold && pct < ctx->best_hp_pct) {
+		ctx->best_hp_pct = pct;
+		ctx->result = ally;
+	}
+	return 0;
+}
+
 /// Scan callback: finds any living nearby ally (for Always-condition ally casts).
 static int32 pop_ally_any_scan_cb(block_list *bl, va_list ap)
 {
@@ -437,6 +483,14 @@ static map_session_data* population_shell_find_ally_target(
 	switch (cond) {
 	case C::AllyHpBelow:
 		map_foreachinrange(pop_ally_hp_scan_cb, sd, scan_range, BL_PC, &ctx);
+		break;
+	case C::AllyDead: // nostalRE
+		map_foreachinrange(pop_ally_dead_scan_cb, sd, scan_range, BL_PC, &ctx);
+		break;
+	case C::AllySpBelow: // nostalRE
+	case C::AllySpLow:
+		ctx.sp_any = cond == C::AllySpLow;
+		map_foreachinrange(pop_ally_sp_scan_cb, sd, scan_range, BL_PC, &ctx);
 		break;
 	case C::AllyStatus:
 		ctx.want_has_status = true;
@@ -569,6 +623,18 @@ bool population_shell_skill_condition_ok(
 		map_foreachinrange(pop_ally_hp_scan_cb, sd, 9, BL_PC, &ctx);
 		return ctx.result != nullptr;
 	}
+	case C::AllyDead:      // nostalRE
+	case C::AllySpBelow:   // nostalRE
+	case C::AllySpLow: {   // nostalRE
+		PopAllySearchCtx ctx{};
+		ctx.shell        = sd;
+		ctx.hp_threshold = cond_value_num;
+		ctx.best_hp_pct  = 101;
+		ctx.result       = nullptr;
+		ctx.sp_any       = cond == C::AllySpLow;
+		map_foreachinrange(cond == C::AllyDead ? pop_ally_dead_scan_cb : pop_ally_sp_scan_cb, sd, 9, BL_PC, &ctx);
+		return ctx.result != nullptr;
+	}
 	case C::AllyStatus:
 	case C::NotAllyStatus: {
 		if (cond_sc_resolved < 0)
@@ -668,6 +734,9 @@ bool population_shell_skill_condition_ok(
 		return count >= static_cast<int>(cond_value_num);
 	}
 
+	case C::EnemyIsPlayer: // nostalRE
+		return target_bl != nullptr && target_bl->type == BL_PC;
+
 	case C::EnemyIsBoss: {
 		if (!target_bl) return false;
 		TBL_MOB *md = BL_CAST(BL_MOB, target_bl);
@@ -742,6 +811,38 @@ static inline bool pop_skill_cond_satisfied(map_session_data* sd, const SkillT& 
 		return (*sk.expanded)(bag);
 	}
 	return population_shell_skill_condition_ok(sd, sk.condition, sk.cond_value_num, sk.cond_sc_resolved, target_bl);
+}
+
+/// Whether a rotation entry can be cast now: its condition, the shell's state, its cooldown, its
+/// level and SP (and the SP floor). Rate and line of sight are the caller's.
+static bool pop_attack_skill_usable(map_session_data *sd, const PopulationShellCombatSkill &sk, block_list *target_bl,
+	t_tick now_tick, uint32 sp_floor, bool strict_gate)
+{
+	if (!pop_skill_cond_satisfied(sd, sk, target_bl))
+		return false;
+	if (skill_isNotOk(sk.skill_id, *sd))
+		return false;
+	// Strict gate: status_check_skilluse covers silenced/sleeping/sitting/etc.
+	if (strict_gate && !status_check_skilluse(sd, target_bl, sk.skill_id, 0))
+		return false;
+	// Per-skill cooldown gate (set after a successful cast in dispatchers).
+	if (sk.cooldown_ms > 0) {
+		auto cd_it = sd->pop.skill_next_use_tick.find(sk.skill_id);
+		if (cd_it != sd->pop.skill_next_use_tick.end() && now_tick < cd_it->second)
+			return false;
+	}
+	// YAML is authoritative for shells: if the player class doesn't have the skill
+	// learned (e.g. Monk casting TF_HIDING), still allow the cast at the YAML level.
+	const uint16_t plv = pc_checkskill(sd, sk.skill_id);
+	if (plv > 0 && plv < sk.skill_lv)
+		return false;
+	const int sp_cost = skill_get_sp(sk.skill_id, sk.skill_lv);
+	if (sp_cost > sd->status.sp)
+		return false;
+	// SP-reserve floor: don't pick a skill that drops us below the configured floor.
+	if (sp_floor > 0 && static_cast<uint32>(sd->status.sp) - static_cast<uint32>(sp_cost) < sp_floor)
+		return false;
+	return true;
 }
 
 static void population_shell_pick_attack_skill(map_session_data *sd, uint16 &skill_id, uint16 &skill_lv, block_list* target_bl = nullptr, bool ignore_rate = false, bool ally_only = false)
@@ -856,37 +957,8 @@ static void population_shell_pick_attack_skill(map_session_data *sd, uint16 &ski
 				return;
 			}
 		}
-		if (!pop_skill_cond_satisfied(sd, sk, target_bl)) {
+		if (!pop_attack_skill_usable(sd, sk, target_bl, now_tick, sp_floor, strict_gate))
 			continue;
-		}
-		if (skill_isNotOk(sk.skill_id, *sd)) {
-			continue;
-		}
-		// Strict gate: status_check_skilluse covers silenced/sleeping/sitting/etc.
-		if (strict_gate && !status_check_skilluse(sd, target_bl, sk.skill_id, 0)) {
-			continue;
-		}
-		// Per-skill cooldown gate (set after a successful cast in dispatchers).
-		if (sk.cooldown_ms > 0) {
-			auto cd_it = sd->pop.skill_next_use_tick.find(sk.skill_id);
-			if (cd_it != sd->pop.skill_next_use_tick.end() && now_tick < cd_it->second) {
-				continue;
-			}
-		}
-		// YAML is authoritative for shells: if the player class doesn't have the skill
-		// learned (e.g. Monk casting TF_HIDING), still allow the cast at the YAML level.
-		const uint16_t plv = pc_checkskill(sd, sk.skill_id);
-		if (plv > 0 && plv < sk.skill_lv) {
-			continue;
-		}
-		const int sp_cost = skill_get_sp(sk.skill_id, sk.skill_lv);
-		if (sp_cost > sd->status.sp) {
-			continue;
-		}
-		// SP-reserve floor: don't pick a skill that drops us below the configured floor.
-		if (sp_floor > 0 && static_cast<uint32>(sd->status.sp) - static_cast<uint32>(sp_cost) < sp_floor) {
-			continue;
-		}
 		// LOS already validated once above for the whole rotation — no per-skill A* here.
 		skill_id = sk.skill_id;
 		skill_lv = sk.skill_lv;
@@ -898,6 +970,224 @@ static void population_shell_pick_attack_skill(map_session_data *sd, uint16 &ski
 	// Nothing found — advance cursor by 1 so next tick doesn't retry the same start.
 	if (use_cursor && n > 0)
 		sd->pop.attack_skill_cursor = static_cast<uint8_t>((cursor_start + 1) % n);
+}
+
+// ---- nostalRE: the scored picker (population_engine_scored_skills) ----------------------------
+// A shell weighs every skill it can cast now, and a basic attack, and mostly takes the best: its
+// precision (from its temperament) is the share of choices that are its best; the rest are drawn
+// by score. A skill's score is its Rate as a weight, times what its personality prefers for that
+// kind of skill, times how well it suits the moment: the element against the target, the time
+// it takes, the SP it leaves, the monsters an area skill would hit, and a finisher whose combo
+// condition holds. The conditions in population_skill_db.yml still decide what can be cast at all.
+
+/// What a rotation entry is for: its YAML Kind:, else worked out from the skill.
+static PopSkillKind pop_skill_kind(const PopulationShellCombatSkill &sk)
+{
+	if (sk.kind != 0)
+		return static_cast<PopSkillKind>(sk.kind);
+	const int inf = skill_get_inf(sk.skill_id);
+	if (skill_get_nk(sk.skill_id, NK_NODAMAGE))
+		return (inf & INF_SELF_SKILL) ? PopSkillKind::Buff : PopSkillKind::Debuff;
+	if (skill_get_splash(sk.skill_id, sk.skill_lv) > 0 || (inf & (INF_GROUND_SKILL | INF_TRAP_SKILL)))
+		return PopSkillKind::Aoe;
+	return PopSkillKind::Damage;
+}
+
+static double pop_prefers(const map_session_data *sd, PopSkillKind kind)
+{
+	return sd->pop.prefers[static_cast<size_t>(kind)] / 100.0;
+}
+
+/// Damage against the target's element, as a factor (0 = it does nothing).
+static double pop_element_factor(const map_session_data *sd, int32 atk_ele, block_list *target_bl)
+{
+	if (target_bl == nullptr)
+		return 1.0;
+	if (atk_ele < ELE_NEUTRAL || atk_ele >= ELE_MAX)
+		atk_ele = sd->battle_status.rhw.ele; // the weapon's element (or an endowment)
+	const status_data *ts = status_get_status_data(*target_bl);
+	if (ts == nullptr)
+		return 1.0;
+	return std::clamp(elemental_attribute_db.getAttribute(ts->ele_lv, static_cast<uint16>(atk_ele), ts->def_ele) / 100.0, 0.0, 2.0);
+}
+
+static int32 pop_count_mobs_cb(block_list *bl, va_list ap)
+{
+	int *count = va_arg(ap, int *);
+	if (!status_isdead(*bl))
+		++*count;
+	return 0;
+}
+
+/// How much a basic attack appeals to this shell before the moment: its build's MeleeWeight, else
+/// by weapon (staves and books hardly, ranged weapons a fair bit, the rest a lot).
+static double pop_melee_base(const map_session_data *sd)
+{
+	if (sd->pop.melee_weight >= 0)
+		return sd->pop.melee_weight / 100.0;
+	switch (sd->status.weapon) {
+	case W_STAFF: case W_2HSTAFF: case W_BOOK:
+		return 0.1;
+	case W_BOW: case W_MUSICAL: case W_WHIP: case W_REVOLVER: case W_RIFLE: case W_GATLING: case W_SHOTGUN: case W_GRENADE:
+		return 0.7;
+	default:
+		return 0.8;
+	}
+}
+
+static double pop_skill_score(map_session_data *sd, const PopulationShellCombatSkill &sk, block_list *target_bl)
+{
+	const PopSkillKind kind = pop_skill_kind(sk);
+	double score = (sk.rate / 10000.0) * pop_prefers(sd, kind);
+
+	// Time it ties the shell up: a 1 s cast and delay is the norm.
+	const int32 busy = skill_get_cast(sk.skill_id, sk.skill_lv) + skill_get_delay(sk.skill_id, sk.skill_lv);
+	score *= std::clamp(1500.0 / (std::max(0, busy) + 500.0), 0.3, 2.0);
+	// SP it would take out of what is left.
+	const int32 sp_cost = skill_get_sp(sk.skill_id, sk.skill_lv);
+	if (sp_cost > 0)
+		score *= std::clamp(1.0 - 0.5 * sp_cost / std::max(1, static_cast<int32>(sd->status.sp)), 0.3, 1.0);
+
+	const status_data *ts = target_bl != nullptr ? status_get_status_data(*target_bl) : nullptr;
+	const int32 hp_pct = (ts != nullptr && ts->max_hp > 0) ? static_cast<int32>(100LL * ts->hp / ts->max_hp) : 100;
+	if (kind == PopSkillKind::Damage || kind == PopSkillKind::Aoe) {
+		score *= pop_element_factor(sd, skill_get_ele(sk.skill_id, sk.skill_lv), target_bl);
+		if (hp_pct < 20 && busy > 1200)
+			score *= 0.5; // a long cast on what one hit finishes
+	}
+	if (kind == PopSkillKind::Aoe && target_bl != nullptr) {
+		int count = 0;
+		map_foreachinrange(pop_count_mobs_cb, target_bl, std::max(1, skill_get_splash(sk.skill_id, sk.skill_lv)), BL_MOB, &count);
+		score *= count <= 1 ? 0.5 : std::pow(std::min(count, 6), 0.7);
+	}
+	if (kind == PopSkillKind::Debuff && hp_pct < 30)
+		score *= 0.3; // not worth it on a monster about to die
+	// A finisher whose combo is primed (target frozen, the skill before it cast).
+	if (sk.condition == static_cast<uint8_t>(PopSkillCondition::EnemyStatus) || sk.condition == static_cast<uint8_t>(PopSkillCondition::AfterSkill))
+		score *= 2.0;
+	// the same skill again and again is a macro, not a player
+	if (sk.skill_id == sd->pop.repeat_skill_id)
+		score *= pop_manners::repeat_factor(sd->pop.repeat_count);
+	return std::max(0.0, score);
+}
+
+static double pop_melee_score(map_session_data *sd, block_list *target_bl)
+{
+	return pop_melee_base(sd) * pop_prefers(sd, PopSkillKind::Melee) * pop_element_factor(sd, -1, target_bl);
+}
+
+/// The scored choice. Sets skill_id/skill_lv to a skill, or leaves them 0 with `melee` true when a
+/// basic attack won (only when `allow_melee`), or both empty when nothing can be done.
+static void population_shell_pick_attack_skill_scored(map_session_data *sd, uint16 &skill_id, uint16 &skill_lv,
+	block_list *target_bl, bool allow_melee, bool &melee)
+{
+	skill_id = 0;
+	skill_lv = 0;
+	melee = false;
+	const t_tick now_tick = gettick();
+	const int min_sp_pct = battle_config.population_engine_shell_skill_min_sp_pct;
+	const uint32 sp_floor = (min_sp_pct > 0 && sd->status.max_sp > 0)
+		? static_cast<uint32>(sd->status.max_sp) * static_cast<uint32>(min_sp_pct) / 100u : 0u;
+	const bool strict_gate = battle_config.population_engine_shell_skill_strict_gate != 0;
+	const bool los_ok = target_bl == nullptr || battle_config.population_engine_shell_skill_los_check == 0
+		|| path_search_long(nullptr, sd->m, sd->x, sd->y, target_bl->x, target_bl->y, CELL_CHKWALL);
+
+	struct Option { const PopulationShellCombatSkill *sk; double score; };
+	std::vector<Option> options;
+	options.reserve(sd->pop.attack_skills.size() + 1);
+	if (los_ok) {
+		for (const PopulationShellCombatSkill &sk : sd->pop.attack_skills) {
+			if (!sk.active || sk.skill_id == 0 || sk.rate == 0 || sk.target == 2)
+				continue;
+			if (!pop_attack_skill_usable(sd, sk, target_bl, now_tick, sp_floor, strict_gate))
+				continue;
+			const double score = pop_skill_score(sd, sk, target_bl);
+			if (score > 0.0)
+				options.push_back({ &sk, score });
+		}
+	}
+	if (allow_melee) {
+		const double score = pop_melee_score(sd, target_bl);
+		if (score > 0.0)
+			options.push_back({ nullptr, score });
+	}
+	if (options.empty())
+		return;
+
+	const Option *picked = &*std::max_element(options.begin(), options.end(),
+		[](const Option &a, const Option &b) { return a.score < b.score; });
+	if (static_cast<int>(rnd() % 100) >= sd->pop.precision) {
+		// Not its best this time: any option, by score.
+		double total = 0.0;
+		for (const Option &o : options)
+			total += o.score;
+		double roll = (rnd() % 10000) / 10000.0 * total;
+		for (const Option &o : options) {
+			if (roll < o.score) {
+				picked = &o;
+				break;
+			}
+			roll -= o.score;
+		}
+	}
+	if (picked->sk == nullptr) {
+		melee = true;
+		return;
+	}
+	skill_id = picked->sk->skill_id;
+	skill_lv = picked->sk->skill_lv;
+}
+
+/// Sets a skill's own cooldown after it was cast.
+static void pop_start_skill_cooldown(map_session_data *sd, uint16 skill_id, t_tick now)
+{
+	for (const auto &sk : sd->pop.attack_skills) {
+		if (sk.skill_id == skill_id && sk.cooldown_ms > 0) {
+			sd->pop.skill_next_use_tick[skill_id] = now + static_cast<t_tick>(sk.cooldown_ms);
+			return;
+		}
+	}
+}
+
+/// A fight with the target in reach, scored: when a choice is due it casts the skill that wins, or
+/// swings a few times when a basic attack wins. Between choices it keeps swinging only if it is
+/// the swinging kind (or chose to); a caster waits out its delay.
+static void population_shell_scored_attack(map_session_data *sd, uint32 tid, t_tick now, bool do_skills,
+	bool skill_only, bool attack_only)
+{
+	s_population &pe = sd->pop;
+	const bool choice_due = !attack_only && do_skills && now >= pe.skill_cd && battle_config.population_engine_shell_attackskill;
+	if (choice_due) {
+		uint16 skill_id = 0, skill_lv = 0;
+		bool melee = false;
+		block_list *target_bl = map_id2bl(static_cast<int>(tid));
+		if (!population_shell_pick_sphere_chain_skill(sd, skill_id, skill_lv))
+			population_shell_pick_attack_skill_scored(sd, skill_id, skill_lv, target_bl, !skill_only, melee);
+		if (skill_id != 0) {
+			pe.melee_chosen = false;
+			if (population_shell_try_attack(sd, tid, skill_id, skill_lv)) {
+				pop_start_skill_cooldown(sd, skill_id, now);
+				pe.acts_skill++;
+				pe.repeat_count = pe.repeat_skill_id == skill_id ? static_cast<uint8>(std::min(pe.repeat_count + 1, 9)) : 1;
+				pe.repeat_skill_id = skill_id;
+			}
+			return;
+		}
+		if (skill_only)
+			return;
+		// A basic attack won, or nothing else can be done now: a few swings before the next choice.
+		pe.melee_chosen = true;
+		pe.repeat_skill_id = 0;
+		pe.repeat_count = 0;
+		if (population_shell_try_attack(sd, tid, 0, 0)) {
+			pe.acts_melee++;
+			const t_tick swing = std::max<t_tick>(status_get_adelay(sd), 300);
+			pe.skill_cd = now + swing * (melee ? rnd_value(2, 4) : 1);
+		}
+		return;
+	}
+	if (attack_only || (!skill_only && (pe.melee_chosen || pop_melee_base(sd) >= 0.3)))
+		population_shell_try_attack(sd, tid, 0, 0);
 }
 
 /// Returns true for skills that rAthena validates against real party membership
@@ -992,7 +1282,8 @@ static bool population_shell_cast_expired_self_buffs(map_session_data *sd, t_tic
 		const int sp_cost = skill_get_sp(bs.skill_id, use_lv);
 		if (sp_cost > 0 && sp_cost > sd->battle_status.sp)
 			continue;
-		if (sp_floor > 0 && sp_cost > 0 &&
+		// nostalRE: not for Health Conversion, which is how a Professor left under the floor by Soul Exchange gets its SP back
+		if (sp_floor > 0 && sp_cost > 0 && bs.skill_id != PF_HPCONVERSION &&
 		    static_cast<uint32>(sd->battle_status.sp) - static_cast<uint32>(sp_cost) < sp_floor)
 			continue;
 
@@ -1168,6 +1459,8 @@ static bool population_shell_cast_ally_attack_skill(map_session_data *sd, t_tick
 			used = unit_skilluse_id(sd, ally->id, sk.skill_id, sk.skill_lv);
 
 		if (used) {
+			if (sd->pop.party_group != 0)
+				sd->pop.party_helps++; // nostalRE: @populate parties
 			if (sk.cooldown_ms > 0)
 				sd->pop.skill_next_use_tick[sk.skill_id] = current_tick + static_cast<t_tick>(sk.cooldown_ms);
 			// Set skill_cd from actual cast + after-cast delay (same as population_shell_try_attack)
@@ -1185,6 +1478,36 @@ static bool population_shell_cast_ally_attack_skill(map_session_data *sd, t_tick
 	return false;
 }
 
+
+/// A shell on its own that ran low on SP, with nothing after it and its fight over, sits down until it has
+/// most of it back; a hit gets it up. True while it sits.
+static bool pop_shell_rest_tick(map_session_data *sd, t_tick now)
+{
+	static constexpr int REST_BELOW_PCT = 25;
+	s_population &pe = sd->pop;
+	const uint32 max_sp = sd->battle_status.max_sp;
+	if (max_sp == 0 || pe.party_group != 0 || pe.companion_owner != 0 || pc_isdead(sd))
+		return false;
+	const int sp_pct = static_cast<int>(static_cast<uint64>(sd->battle_status.sp) * 100 / max_sp);
+	const bool hit = pe.last_attacked_tick != 0 && DIFF_TICK(now, pe.last_attacked_tick) < 3000;
+	if (pe.rest_to_sp != 0) {
+		if (sp_pct < pe.rest_to_sp && !hit)
+			return true;
+		pe.rest_to_sp = 0;
+		if (pc_issit(sd) && pc_setstand(sd, false))
+			clif_standing(*sd);
+		return false;
+	}
+	if (sp_pct >= REST_BELOW_PCT || hit || pe.target_id != 0 || DIFF_TICK(now, pe.last_attack) < 2000)
+		return false;
+	pe.rest_to_sp = static_cast<uint8_t>(rnd_value(60, 95));
+	unit_stop_walking(sd, USW_NONE);
+	if (!pc_issit(sd)) {
+		pc_setsit(sd);
+		clif_sitting(*sd);
+	}
+	return true;
+}
 
 static void population_shell_combat_process_tick(map_session_data *sd, t_tick current_tick, bool do_skills)
 {
@@ -1237,6 +1560,15 @@ static void population_shell_combat_process_tick(map_session_data *sd, t_tick cu
 					bool incoming = false;
 					map_foreachinrange(pop_being_cast_on_cb, sd, AREA_SIZE, BL_CHAR,
 					                   &incoming, sd->id, static_cast<int>(sd->x), static_cast<int>(sd->y), 3);
+					// nostalRE: only as often as its precision; a missed dodge stays missed a moment
+					if (incoming && sd->pop.precision < 100) {
+						if (DIFF_TICK(current_tick, sd->pop.panic_roll_until) < 0)
+							incoming = false;
+						else if (static_cast<int>(rnd() % 100) >= sd->pop.precision) {
+							sd->pop.panic_roll_until = current_tick + 1500;
+							incoming = false;
+						}
+					}
 					if (incoming) {
 						unit_data *ud = unit_bl2ud(sd);
 						if (ud) {
@@ -1334,7 +1666,7 @@ static void population_shell_combat_process_tick(map_session_data *sd, t_tick cu
 
 	// --- PAI::TargetSwitch ---
 	// If a closer enemy exists than the current target, switch to it.
-	if ((pai & PAI::TargetSwitch) && pe.companion_owner == 0 && pe.target_id != 0 && !sd->pop.mob_tracker.tracked_mobs.empty()) {
+	if ((pai & PAI::TargetSwitch) && pe.companion_owner == 0 && !population_party_holds(sd) && pe.target_id != 0 && !sd->pop.mob_tracker.tracked_mobs.empty()) {
 		int cur_dist = 999;
 		block_list *cur_bl = map_id2bl(static_cast<int>(pe.target_id));
 		if (cur_bl) cur_dist = distance_bl(sd, cur_bl);
@@ -1369,7 +1701,7 @@ static void population_shell_combat_process_tick(map_session_data *sd, t_tick cu
 	// Role: Tank — intercept mobs targeting nearby allies.
 	// When idle (no current target), scan for mobs within 12 cells that are attacking a shell ally.
 	// Redirecting aggro keeps squishier support/attacker shells safer.
-	if (shell_role == PopulationRoleType::Tank && pe.companion_owner == 0 && tid_refreshed == 0) {
+	if (shell_role == PopulationRoleType::Tank && pe.companion_owner == 0 && !population_party_holds(sd) && tid_refreshed == 0) {
 		PopTankInterceptCtx tic{ sd, 0 };
 		map_foreachinrange(pop_tank_intercept_cb, sd, 12, BL_MOB, &tic);
 		if (tic.result_id != 0) {
@@ -1383,7 +1715,8 @@ static void population_shell_combat_process_tick(map_session_data *sd, t_tick cu
 
 	// Role: Support — if any nearby ally is below 50% HP, halt and let heal/buff CDs fire.
 	// If the ally is more than 3 cells away, walk toward them first.
-	if (shell_role == PopulationRoleType::Support && tid == 0) {
+	// nostalRE: not at a party's camp, where its members come to it
+	if (shell_role == PopulationRoleType::Support && tid == 0 && !population_party_holds(sd)) {
 		PopAllySearchCtx hctx{};
 		hctx.shell        = sd;
 		hctx.hp_threshold = 50;
@@ -1429,10 +1762,18 @@ static void population_shell_combat_process_tick(map_session_data *sd, t_tick cu
 			population_shell_check_target_for_movement(sd, tid) && unit_is_walking(sd))
 		return;
 
+	// nostalRE: it takes its temperament's reaction time to act on a new target
+	if (tid > 0 && pe.react_until != 0 && DIFF_TICK(current_tick, pe.react_until) < 0)
+		return;
+
 	if (tid > 0 && population_shell_check_target(sd, tid)) {
 		uint16 skill_id = 0;
 		uint16 skill_lv = 0;
 		sd->pop.safetywall_kited_since = 0;  // target is attackable — kite resolved
+		if (battle_config.population_engine_scored_skills) { // nostalRE
+			population_shell_scored_attack(sd, tid, current_tick, do_skills, flag_skill_only, flag_attack_only);
+			return;
+		}
 		// Basic-attack chance: roll BEFORE evaluating the skill picker. Without this,
 		// any rotation slot at Rate:10000 is selected every tick (round-robin still
 		// guarantees a hit) and the shell never basic-attacks. SkillOnly opts out.
@@ -1456,6 +1797,8 @@ static void population_shell_combat_process_tick(map_session_data *sd, t_tick cu
 		// attack_only wins if both flags are set (avoids paralysis).
 		if (!flag_skill_only || flag_attack_only || skill_id != 0) {
 			bool fired = population_shell_try_attack(sd, tid, skill_id, skill_lv);
+			if (fired && skill_id != 0)
+				sd->pop.acts_skill++; // nostalRE: @populate levels
 			if (fired && skill_id != 0) {
 				for (const auto &sk : sd->pop.attack_skills) {
 					if (sk.skill_id == skill_id && sk.cooldown_ms > 0) {
@@ -1482,10 +1825,15 @@ static void population_shell_combat_process_tick(map_session_data *sd, t_tick cu
 				uint16 skill_id = 0;
 				uint16 skill_lv = 0;
 				bool sphere_chain_picked = population_shell_pick_sphere_chain_skill(sd, skill_id, skill_lv);
-				if (!sphere_chain_picked)
+				bool melee = false;
+				if (!sphere_chain_picked && battle_config.population_engine_scored_skills) // nostalRE
+					population_shell_pick_attack_skill_scored(sd, skill_id, skill_lv, target_bl, false, melee);
+				else if (!sphere_chain_picked)
 					population_shell_pick_attack_skill(sd, skill_id, skill_lv, target_bl);
 				if (skill_id != 0) {
 					bool fired = population_shell_try_attack(sd, tid, skill_id, skill_lv);
+					if (fired)
+						sd->pop.acts_skill++;
 					if (fired) {
 						for (const auto &sk : sd->pop.attack_skills) {
 							if (sk.skill_id == skill_id && sk.cooldown_ms > 0) {
@@ -1520,7 +1868,8 @@ static void population_shell_combat_process_tick(map_session_data *sd, t_tick cu
 	}
 
 	// nostalRE: a companion does not roam or look for mobs of its own; its follow step runs after this tick.
-	if (pe.companion_owner != 0)
+	// Nor does a party member at its camp (population_party.cpp).
+	if (pe.companion_owner != 0 || population_party_holds(sd))
 		return;
 
 	// Guard behavior: when idle (no target, not walking) return to spawn position.
@@ -1681,6 +2030,26 @@ static void population_shell_push_attack_skill_candidate(map_session_data *sd, u
 	out.push_back(row);
 }
 
+/// nostalRE: the skill list a shell plays from: its party slot's skill set, else its personality build's
+/// (SkillSet:), else its job's, else its base job's.
+static const std::vector<s_pop_skill_entry> *population_shell_skill_entries(const map_session_data *sd, uint16_t base_job)
+{
+	if (!sd->pop.party_skill_set.empty()) {
+		const std::vector<s_pop_skill_entry> *set = population_skill_db().find_set(sd->pop.party_skill_set);
+		if (set != nullptr && !set->empty())
+			return set;
+	}
+	if (sd->pop.build != nullptr && !sd->pop.build->skill_set.empty()) {
+		const std::vector<s_pop_skill_entry> *set = population_skill_db().find_set(sd->pop.build->skill_set);
+		if (set != nullptr && !set->empty())
+			return set;
+	}
+	const std::vector<s_pop_skill_entry> *db_skills = population_skill_db().find(sd->status.class_);
+	if (db_skills == nullptr || db_skills->empty())
+		db_skills = population_skill_db().find(base_job);
+	return db_skills;
+}
+
 /// Seed population shell attack list: population_skill_db.yml (Priority 0),
 /// else db/population_engine.yml `Skills:` (Priority 1),
 /// else learned skill tree scan (Priority 2).
@@ -1701,9 +2070,7 @@ static void population_shell_seed_attack_skills_if_empty(map_session_data *sd)
 
 		// Priority 0: population_skill_db.yml per-job overrides (highest priority; replaces job defaults).
 		{
-			const std::vector<s_pop_skill_entry> *db_skills = population_skill_db().find(sd->status.class_);
-			if (!db_skills || db_skills->empty())
-				db_skills = population_skill_db().find(base_job);
+			const std::vector<s_pop_skill_entry> *db_skills = population_shell_skill_entries(sd, base_job);
 			if (db_skills && !db_skills->empty()) {
 				for (const s_pop_skill_entry &e : *db_skills) {
 					if (e.state == 2)
@@ -1723,6 +2090,7 @@ static void population_shell_seed_attack_skills_if_empty(map_session_data *sd)
 					cs.around_target = e.around_target;
 					cs.cooldown_ms  = e.cooldown_ms;
 					cs.expanded     = e.expanded; // shared_ptr; no deep copy needed
+					cs.kind         = static_cast<uint8_t>(e.kind); // nostalRE
 				}
 				}
 				if (!cand.empty())
@@ -1756,9 +2124,7 @@ static void population_shell_seed_attack_skills_if_empty(map_session_data *sd)
 	// Seed self-buff and ally-buff maintenance lists from population_skill_db.yml Target:1/2 entries.
 	// Run independently of attack skill seeding so clearing buff skills re-seeds on next tick.
 	if (sd->pop.buff_skills.empty()) {
-		const std::vector<s_pop_skill_entry> *db_skills = population_skill_db().find(sd->status.class_);
-		if (!db_skills || db_skills->empty())
-			db_skills = population_skill_db().find(base_job);
+		const std::vector<s_pop_skill_entry> *db_skills = population_shell_skill_entries(sd, base_job);
 		if (db_skills) {
 			for (const s_pop_skill_entry &e : *db_skills) {
 				// Target:1 = self-buff maintenance.
@@ -1788,6 +2154,7 @@ static void population_shell_seed_attack_skills_if_empty(map_session_data *sd)
 				bs.around_target = e.around_target;
 				bs.cooldown_ms  = e.cooldown_ms;
 				bs.expanded     = e.expanded;
+				bs.kind         = static_cast<uint8_t>(e.kind); // nostalRE
 				sd->pop.buff_skills.push_back(bs);
 			}
 		}
@@ -1895,13 +2262,16 @@ void population_engine_shell_reactive_cast(map_session_data *sd)
 {
 	if (!sd || !sd->state.population_combat)
 		return;
+	// nostalRE: a shell with a reaction time answers a hit on a later tick, not the instant it lands
+	if (sd->pop.reaction_ms > 0)
+		return;
 	const t_tick now = gettick();
 	// --- Buff pass (Target:1 and Target:2 skills) ---
 	if (!sd->pop.buff_skills.empty())
 		population_shell_cast_expired_self_buffs(sd, now);
 	// --- Attack pass (Target:0 skills with conditional gates) ---
 	// Only fire if skill_cd allows it and there is a current enemy target.
-	if (sd->pop.attack_skills.empty())
+	if (sd->pop.attack_skills.empty() || battle_config.population_engine_scored_skills) // nostalRE: the tick weighs it
 		return;
 	if (sd->pop.skill_cd > now)
 		return;
@@ -1995,22 +2365,166 @@ static void population_shell_companion_pick_target(map_session_data *sd, const m
 		population_shell_target_change(sd, picked);
 }
 
+// Following like a player would: it notices its owner moved a moment later, trails a walking owner at its own
+// distance, and once the owner stops it takes its own spot around them, by role: a tank in front, healers,
+// casters and ranged weapons behind, the rest at a side. Now and then it shifts while the owner stands still.
+constexpr t_tick POP_COMPANION_REACT_MIN_MS = 300, POP_COMPANION_REACT_MAX_MS = 900;
+constexpr t_tick POP_COMPANION_SHUFFLE_MIN_MS = 8000, POP_COMPANION_SHUFFLE_MAX_MS = 20000;
+constexpr int POP_COMPANION_SPOT_RANGE = 8; // companions this close to the owner can hold a spot
+
+enum class PopCompanionRank { Front, Side, Back };
+
+static PopCompanionRank pop_companion_rank(const map_session_data *sd)
+{
+	const PopulationRoleType role = static_cast<PopulationRoleType>(sd->pop.role);
+	if (role == PopulationRoleType::Tank)
+		return PopCompanionRank::Front;
+	if (role == PopulationRoleType::Support)
+		return PopCompanionRank::Back;
+	switch (sd->status.weapon) {
+	case W_STAFF: case W_2HSTAFF: case W_BOOK: case W_BOW: case W_MUSICAL: case W_WHIP:
+	case W_REVOLVER: case W_RIFLE: case W_GATLING: case W_SHOTGUN: case W_GRENADE:
+		return PopCompanionRank::Back;
+	default:
+		return PopCompanionRank::Side;
+	}
+}
+
+struct PopCompanionSpotCtx {
+	const map_session_data *shell;
+	uint32 owner_char_id;
+	int16 x, y;
+	bool taken;
+};
+
+/// Someone stands on the cell, or another companion of the same owner has picked it.
+static int32 pop_companion_spot_taken_cb(block_list *bl, va_list ap)
+{
+	const map_session_data *other = BL_CAST(BL_PC, bl);
+	PopCompanionSpotCtx *ctx = va_arg(ap, PopCompanionSpotCtx *);
+	if (other == nullptr || other == ctx->shell)
+		return 0;
+	if ((other->x == ctx->x && other->y == ctx->y)
+		|| (other->pop.companion_owner == ctx->owner_char_id
+			&& other->pop.companion_spot_x == ctx->x && other->pop.companion_spot_y == ctx->y)) {
+		ctx->taken = true;
+		return 1;
+	}
+	return 0;
+}
+
+/// A free cell around the idle owner for this companion's rank, which it can walk to and its owner can see.
+static bool pop_companion_pick_spot(const map_session_data *sd, const map_session_data *owner, int16 &out_x, int16 &out_y)
+{
+	static constexpr double PI = 3.14159265358979323846;
+	const uint8 dir = unit_getdir(owner) % DIR_MAX;
+	const double facing = std::atan2(static_cast<double>(diry[dir]), static_cast<double>(dirx[dir]));
+	const PopCompanionRank rank = pop_companion_rank(sd);
+	const double side = (sd->id & 1) ? 1.0 : -1.0; // two side companions take different sides
+	const double base_angle = rank == PopCompanionRank::Front ? facing
+		: rank == PopCompanionRank::Back ? facing + PI
+		: facing + side * PI / 2;
+	const int base_dist = rank == PopCompanionRank::Back ? 3 : 2;
+
+	for (int attempt = 0; attempt < 16; attempt++) {
+		// The first tries stay near the rank's place, later ones go all the way round.
+		const double spread = attempt < 8 ? PI / 3.5 : PI;
+		const double angle = base_angle + (static_cast<double>(rnd_value(-1000, 1000)) / 1000.0) * spread;
+		const int dist = base_dist + rnd_value(0, 1);
+		const int16 x = static_cast<int16>(owner->x + std::lround(std::cos(angle) * dist));
+		const int16 y = static_cast<int16>(owner->y + std::lround(std::sin(angle) * dist));
+		if ((x == owner->x && y == owner->y) || !map_getcell(owner->m, x, y, CELL_CHKPASS))
+			continue;
+		PopCompanionSpotCtx ctx{ sd, sd->pop.companion_owner, x, y, false };
+		map_foreachinrange(pop_companion_spot_taken_cb, owner, POP_COMPANION_SPOT_RANGE, BL_PC, &ctx);
+		if (ctx.taken)
+			continue;
+		if (!path_search_long(nullptr, owner->m, owner->x, owner->y, x, y, CELL_CHKWALL)
+			|| !path_search(nullptr, sd->m, sd->x, sd->y, x, y, 0, CELL_CHKNOPASS))
+			continue;
+		out_x = x;
+		out_y = y;
+		return true;
+	}
+	return false;
+}
+
 static void population_shell_companion_follow(map_session_data *sd, map_session_data *owner, t_tick now)
 {
 	s_population &pe = sd->pop;
-	if (pe.target_id != 0 || sd->ud.skilltimer != INVALID_TIMER)
+	if (pe.target_id != 0 || sd->ud.skilltimer != INVALID_TIMER) {
+		pe.companion_spot_x = pe.companion_spot_y = -1; // after the fight it finds its place again
 		return;
-	if (distance_bl(sd, owner) <= POP_COMPANION_FOLLOW_CELLS)
+	}
+
+	// The owner moved: the old spot is gone, and it takes a moment to notice.
+	if (owner->x != pe.companion_seen_x || owner->y != pe.companion_seen_y) {
+		pe.companion_seen_x = owner->x;
+		pe.companion_seen_y = owner->y;
+		pe.companion_spot_x = pe.companion_spot_y = -1;
+		if (pe.companion_react_at == 0)
+			pe.companion_react_at = now + rnd_value(POP_COMPANION_REACT_MIN_MS, POP_COMPANION_REACT_MAX_MS);
+	}
+	if (pe.companion_react_at != 0) {
+		if (DIFF_TICK(now, pe.companion_react_at) < 0)
+			return;
+		pe.companion_react_at = 0;
+	}
+
+	const int dist = distance_bl(sd, owner);
+	if (unit_is_walking(owner)) {
+		// Trail at its own distance, so a line of companions does not walk in one cell.
+		const int trail = POP_COMPANION_FOLLOW_CELLS - 1 + static_cast<int>(sd->id % 3);
+		if (dist <= trail + 1 || (unit_is_walking(sd) && sd->ud.target_to == owner->id))
+			return; // unit_walktobl keeps chasing a moving owner
+		// Combat owner: it may preempt a roam left over from before the shell joined
+		if (!population_shell_can_emit_movement(sd, MovementOwner::Combat, "population_shell:companion_follow"))
+			return;
+		if (unit_walktobl(sd, owner, trail, 0))
+			pe.last_move = now;
+		else
+			pe.movement_emitted_this_tick = false; // pop_companions_maintain warps it when this goes on
 		return;
+	}
+
 	if (unit_is_walking(sd) && sd->ud.target_to == owner->id)
-		return; // unit_walktobl keeps chasing a moving owner
-	// Combat owner: it may preempt a roam left over from before the shell joined
-	if (!population_shell_can_emit_movement(sd, MovementOwner::Combat, "population_shell:companion_follow"))
+		unit_stop_walking(sd, USW_NONE); // the owner stopped: head for a spot instead of their back
+	if (pe.companion_spot_x >= 0 && DIFF_TICK(now, pe.companion_next_shuffle) >= 0) {
+		pe.companion_next_shuffle = now + rnd_value(POP_COMPANION_SHUFFLE_MIN_MS, POP_COMPANION_SHUFFLE_MAX_MS);
+		if (!unit_is_walking(sd) && rnd_value(0, 2) == 0)
+			pe.companion_spot_x = pe.companion_spot_y = -1;
+	}
+	if (pe.companion_spot_x < 0) {
+		int16 x, y;
+		if (pop_companion_pick_spot(sd, owner, x, y)) {
+			pe.companion_spot_x = x;
+			pe.companion_spot_y = y;
+			pe.companion_next_shuffle = now + rnd_value(POP_COMPANION_SHUFFLE_MIN_MS, POP_COMPANION_SHUFFLE_MAX_MS);
+		} else if (dist > POP_COMPANION_FOLLOW_CELLS) {
+			// Nowhere free (a narrow corridor): just close in, as before.
+			if (population_shell_can_emit_movement(sd, MovementOwner::Combat, "population_shell:companion_follow")) {
+				if (unit_walktobl(sd, owner, POP_COMPANION_FOLLOW_CELLS - 1, 0))
+					pe.last_move = now;
+				else
+					pe.movement_emitted_this_tick = false;
+			}
+			return;
+		} else
+			return;
+	}
+
+	if (sd->x == pe.companion_spot_x && sd->y == pe.companion_spot_y)
 		return;
-	if (unit_walktobl(sd, owner, POP_COMPANION_FOLLOW_CELLS - 1, 0))
+	if (unit_is_walking(sd) && sd->ud.to_x == pe.companion_spot_x && sd->ud.to_y == pe.companion_spot_y)
+		return;
+	if (!population_shell_can_emit_movement(sd, MovementOwner::Combat, "population_shell:companion_spot"))
+		return;
+	if (unit_walktoxy(sd, pe.companion_spot_x, pe.companion_spot_y, 4))
 		pe.last_move = now;
-	else
-		pe.movement_emitted_this_tick = false; // pop_companions_maintain warps it when this goes on
+	else {
+		pe.movement_emitted_this_tick = false;
+		pe.companion_spot_x = pe.companion_spot_y = -1; // another one next tick
+	}
 }
 } // namespace
 
@@ -2136,6 +2650,45 @@ int population_engine_combat_per_tick(map_session_data *sd, bool do_skills)
 			if (DIFF_TICK(gettick(), pe.last_move) > 3000)
 				sd->ud.canmove_tick = gettick();
 		}
+		population_shell_status_checkmapchange(sd);
+		return 0;
+	}
+
+	// nostalRE: a party member does its duty (db/population_party.yml); a roamer out hunting plays on below
+	if (pe.party_group != 0 && population_party_member_tick(sd, current_tick, do_skills)) {
+		if (DIFF_TICK(gettick(), pe.last_move) > 3000)
+			sd->ud.canmove_tick = gettick();
+		population_shell_status_checkmapchange(sd);
+		return 0;
+	}
+
+	// nostalRE: low on SP with nothing after it, it sits until most of it is back, as a player does
+	if (pop_shell_rest_tick(sd, current_tick)) {
+		population_shell_status_checkmapchange(sd);
+		return 0;
+	}
+
+	// nostalRE: now and then, after a kill (no attack of its own for a second), it stops and stands
+	// around a while (its temperament's Pauses), as a player looks away from the screen. A hit taken
+	// after it stopped ends it; a target handed over meanwhile (a pack's) waits for it.
+	if (pe.pause_until != 0) {
+		if (DIFF_TICK(current_tick, pe.pause_until) < 0 && DIFF_TICK(pe.last_attacked_tick, pe.pause_from) <= 0) {
+			population_shell_status_checkmapchange(sd);
+			return 0;
+		}
+		pe.pause_until = 0;
+		const PopTemperament *t = pe.temperament.get();
+		pe.next_pause_at = t != nullptr && t->pause_every_max > 0
+			? current_tick + 1000 * static_cast<t_tick>(rnd_value(t->pause_every_min, t->pause_every_max))
+			: 0;
+	} else if (pe.next_pause_at != 0 && DIFF_TICK(current_tick, pe.next_pause_at) >= 0 && pe.temperament != nullptr
+		&& DIFF_TICK(current_tick, pe.last_attack) > 1000) {
+		const PopTemperament *t = pe.temperament.get();
+		pe.pause_from = current_tick;
+		pe.pauses++;
+		pe.pause_until = current_tick + 1000 * std::max<t_tick>(1, rnd_value(t->pause_for_min, t->pause_for_max));
+		population_shell_target_change(sd, 0);
+		unit_stop_walking(sd, USW_NONE);
 		population_shell_status_checkmapchange(sd);
 		return 0;
 	}

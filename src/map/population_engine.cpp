@@ -53,6 +53,8 @@
 #include "population_engine/config/population_yaml_types.hpp"
 #include "population_engine/core/population_engine_core.hpp"
 #include "population_engine/runtime/population_engine_path.hpp"
+#include "population_engine/core/population_manners.hpp"
+#include "population_engine/core/population_levels.hpp"
 
 // Unity-build: all submodule translation units compiled via the factory.
 #include "population_engine/population_engine_factory.cpp"
@@ -106,6 +108,14 @@ static const std::string& population_engine_chat_profile_key(const PopulationEng
 	if (eq != nullptr && !eq->chat_profile.empty())
 		return eq->chat_profile;
 	return kPopulationChatProfileDefault;
+}
+
+/// nostalRE: a shell's chat profile: its personality build's Chat:, else its job's.
+static const std::string& population_shell_chat_profile_key(const map_session_data* sd, const PopulationEngine* eq)
+{
+	if (sd != nullptr && sd->pop.build != nullptr && !sd->pop.build->chat.empty())
+		return sd->pop.build->chat;
+	return population_engine_chat_profile_key(eq);
 }
 
 static void population_engine_chat_replace_all(std::string& s, const char* needle, const std::string& repl) {
@@ -184,6 +194,94 @@ static int16_t population_roll_closed_range(int16_t a, int16_t b)
 	return static_cast<int16_t>(a + static_cast<int32_t>(rnd() % span));
 }
 
+// ---- nostalRE: personalities ----------------------------------------------
+// db/population_personality.yml: a build (gear, stats, names, chat, skill set for its class) and a
+// temperament (how it plays), rolled apart for each autosummoned shell.
+
+/// The job's population_engine.yml entry with the build laid over it: its gear set's pools, its stat
+/// ranges, its names and chat profile. A copy per shell, which the spawn reads and then drops; the
+/// compiled Script: stays the job entry's (~PopulationEngine frees it), so the copy lets go of it first.
+static std::shared_ptr<PopulationEngine> population_apply_build(const PopulationEngine& job_entry, const PopBuild& build)
+{
+	std::shared_ptr<PopulationEngine> entry(new PopulationEngine(job_entry), [](PopulationEngine* copy) {
+		copy->script = nullptr;
+		delete copy;
+	});
+	if (!build.gear_set.empty()) {
+		const PopulationGearSet* gs = population_shared_db().gear_set(build.gear_set);
+		if (gs == nullptr)
+			gs = population_engine_db().gear_set(build.gear_set);
+		if (gs != nullptr) {
+			entry->weapon_pool = gs->weapon_pool;
+			entry->shield_pool = gs->shield_pool;
+			entry->head_top_pool = gs->head_top_pool;
+			entry->head_mid_pool = gs->head_mid_pool;
+			entry->head_bottom_pool = gs->head_bottom_pool;
+			entry->armor_pool = gs->armor_pool;
+			entry->garment_pool = gs->garment_pool;
+			entry->shoes_pool = gs->shoes_pool;
+			entry->acc_l_pool = gs->acc_l_pool;
+			entry->acc_r_pool = gs->acc_r_pool;
+			entry->skip_arrow = gs->skip_arrow;
+		} else
+			ShowWarning("Population engine: build '%s' names unknown gear set '%s'; the job's gear is used.\n",
+				build.name.c_str(), build.gear_set.c_str());
+	}
+	int16_t* const ranges[] = { &entry->str_min, &entry->str_max, &entry->agi_min, &entry->agi_max,
+		&entry->vit_min, &entry->vit_max, &entry->intl_min, &entry->intl_max,
+		&entry->dex_min, &entry->dex_max, &entry->luk_min, &entry->luk_max };
+	for (size_t i = 0; i < build.stats.size(); i++)
+		if (build.stats[i] >= 0)
+			*ranges[i] = build.stats[i];
+	if (!build.names.empty())
+		entry->name_profile = build.names;
+	if (!build.chat.empty())
+		entry->chat_profile = build.chat;
+	return entry;
+}
+
+static int32_t population_roll_int(int32_t lo, int32_t hi)
+{
+	return hi > lo ? lo + static_cast<int32_t>(rnd() % static_cast<uint32_t>(hi - lo + 1)) : lo;
+}
+
+/// Gives a spawned shell its personality and rolls what the temperament leaves to chance.
+static void population_shell_take_personality(map_session_data* sd, const std::shared_ptr<const PopBuild>& build,
+	const std::shared_ptr<const PopTemperament>& temperament)
+{
+	static_assert(std::tuple_size<decltype(s_population::prefers)>::value == static_cast<size_t>(PopSkillKind::Count),
+		"s_population::prefers holds one percent per PopSkillKind");
+	s_population& pe = sd->pop;
+	pe.build = build;
+	pe.temperament = temperament;
+	for (size_t i = 0; i < pe.prefers.size(); i++) {
+		uint32_t pct = 100;
+		if (build != nullptr)
+			pct = pct * build->prefers[i] / 100;
+		if (temperament != nullptr)
+			pct = pct * temperament->prefers[i] / 100;
+		pe.prefers[i] = static_cast<uint16_t>(std::min<uint32_t>(pct, 10000));
+	}
+	pe.melee_weight = build != nullptr ? build->melee_weight : -1;
+	pe.reaction_ms = 0;
+	pe.precision = 100;
+	pe.next_pause_at = 0;
+	if (temperament != nullptr) {
+		pe.reaction_ms = static_cast<uint16_t>(std::clamp(population_roll_int(temperament->reaction_min, temperament->reaction_max), 0, 10000));
+		pe.precision = static_cast<uint8_t>(std::clamp(population_roll_int(temperament->precision_min, temperament->precision_max), 0, 100));
+		if (temperament->pause_every_max > 0)
+			pe.next_pause_at = gettick() + 1000 * population_roll_int(temperament->pause_every_min, temperament->pause_every_max);
+	}
+}
+
+/// "build/temperament", for @populate levels.
+static std::string population_shell_personality_name(const map_session_data* sd)
+{
+	const std::string build = sd->pop.build != nullptr ? sd->pop.build->name : "-";
+	const std::string temperament = sd->pop.temperament != nullptr ? sd->pop.temperament->name : "-";
+	return build + "/" + temperament;
+}
+
 // ---- nostalRE: map levels -------------------------------------------------
 // Autosummoned shells take their level from the map they spawn on, so a beginner field
 // holds low bots and Glast Heim high ones. Switch: population_engine_map_levels.
@@ -222,52 +320,205 @@ static int32_t population_map_mob_level(int16_t map_id)
 	return level;
 }
 
-/// Roll a shell's base and job level for a map.
-///
-/// `map_category` 1 (town) and fields or dungeons with no monsters use a broad range:
-/// towns are where everybody meets. Niflheim counts as a town though it has monsters.
-/// Otherwise the roll is around the map's monster level.
-/// Then the class decides: a Knight needs a first job behind them, so on a Poring field
-/// they are a low Knight, not a level 3 one; first classes stop at 70, Novices at 15.
-static void population_roll_map_levels(uint16_t job_id, int16_t map_id, uint8_t map_category, int16_t& base_level, int16_t& job_level)
-{
-	static constexpr int32_t TOWN_LEVEL_MIN = 30, TOWN_LEVEL_MAX = 85, TOWN_LEVEL_SPREAD = 12;
-	const uint64 mapid = pc_jobid2mapid(job_id);
-	const int32_t max_base = static_cast<int32_t>(job_db.get_maxBaseLv(job_id));
-	const int32_t max_job = std::max(1, static_cast<int32_t>(job_db.get_maxJobLv(job_id)));
-	const uint64 base_class = mapid & MAPID_FIRSTMASK;
+/// The levels shells on a map are rolled in: around its monster level, or a broad range
+/// in towns and on maps with no monsters, since towns are where everybody meets (third classes too).
+/// Niflheim counts as a town though it has monsters.
+struct PopulationLevelBand {
+	int32_t lo, hi, spread;
+};
 
-	int32_t floor_level, cap;
-	if (mapid & JOBL_THIRD) {
-		floor_level = 99; cap = max_base;
-	} else if (mapid & JOBL_2) {
-		floor_level = (mapid & JOBL_UPPER) ? 60 : 45; cap = max_base;
-	} else if (base_class == MAPID_NOVICE) {
-		floor_level = 1; cap = 15;
-	} else if (base_class == MAPID_GUNSLINGER || base_class == MAPID_NINJA) {
-		floor_level = 10; cap = max_base; // no second class to move on to
-	} else {
-		floor_level = 10; cap = 70;
+static PopulationLevelBand population_map_level_band(int16_t map_id, uint8_t map_category)
+{
+	static constexpr int32_t TOWN_LEVEL_MIN = 30, TOWN_LEVEL_MAX = 150, TOWN_LEVEL_SPREAD = 12;
+	const int32_t map_level = map_category == 1 ? 0 : population_map_mob_level(map_id);
+	if (map_level <= 0)
+		return { TOWN_LEVEL_MIN, TOWN_LEVEL_MAX, TOWN_LEVEL_SPREAD };
+	const int32_t spread = std::max(3, map_level / 10);
+	return { map_level - spread, map_level + spread, spread };
+}
+
+/// The base levels a class can have (pop_levels::class_levels): a Knight is at least 55, as players change
+/// job late; first classes stop at 70, Novices at 15.
+static pop_levels::Tier population_class_tier(uint16_t job_id)
+{
+	using pop_levels::Tier;
+	const uint64 mapid = pc_jobid2mapid(job_id);
+	const uint64 base_class = mapid & MAPID_FIRSTMASK;
+	if (mapid & JOBL_THIRD)
+		return Tier::Third;
+	if (mapid & JOBL_2)
+		return (mapid & JOBL_UPPER) ? Tier::TransSecond : Tier::Second;
+	if (base_class == MAPID_NOVICE)
+		return Tier::Novice;
+	if (base_class == MAPID_GUNSLINGER || base_class == MAPID_NINJA)
+		return Tier::FirstOnly; // no second class to move on to
+	return Tier::First;
+}
+
+static void population_class_level_range(uint16_t job_id, int32_t& floor_level, int32_t& cap)
+{
+	const pop_levels::Range range = pop_levels::class_levels(population_class_tier(job_id));
+	cap = std::min(range.hi, static_cast<int32_t>(job_db.get_maxBaseLv(job_id)));
+	floor_level = std::min(range.lo, cap);
+}
+
+/// The job of `mapid` for the sex `job_id` is for (a Gypsy's second class is a Dancer), or -1.
+static int32 population_job_of_sex(uint64 mapid, uint16_t job_id)
+{
+	const int32 sex = pc_mapid2jobid(pc_jobid2mapid(job_id), SEX_MALE) != job_id ? SEX_FEMALE : SEX_MALE;
+	return pc_mapid2jobid(mapid, sex);
+}
+
+/// The db/population_engine.yml entry a shell of this class spawns with: its own, else its second class's (a
+/// Lord Knight or Rune Knight takes the Knight's gear and behaviour), before db/population_pvp.yml's arena ones.
+static std::shared_ptr<PopulationEngine> population_engine_find_line(uint16_t job_id, PopulationDbSource* src)
+{
+	if (auto own = population_engine_db().find(job_id)) {
+		*src = PopulationDbSource::Main;
+		return own;
 	}
-	cap = std::min(cap, max_base);
-	floor_level = std::min(floor_level, cap);
+	const uint64 mapid = pc_jobid2mapid(job_id);
+	if ((mapid & JOBL_2) && (mapid & (JOBL_UPPER | JOBL_THIRD))) {
+		const int32 second = population_job_of_sex(mapid & ~static_cast<uint64>(JOBL_UPPER | JOBL_THIRD), job_id);
+		if (second > 0) {
+			if (auto line = population_engine_db().find(static_cast<uint16_t>(second))) {
+				*src = PopulationDbSource::Main;
+				return line;
+			}
+		}
+	}
+	return population_engine_find_any(job_id, src);
+}
+
+/// A first class on a map players hunt on after their job change moves up to one of its
+/// second classes (Swordsman to Knight or Crusader), so Glast Heim holds no level 70
+/// Mages. Monsters below level 50 keep every first class, from 70 up none; in between the
+/// chance grows with the map (second classes start at 55). Towns keep theirs. A second class with no entry in
+/// db/population_engine.yml (no gear, no skills) is not picked. Novices, Gunslingers and
+/// Ninjas stay: their second class is not a step players take mid-levels.
+static uint16_t population_promote_job_for_map(uint16_t job_id, int16_t map_id, uint8_t map_category)
+{
+	static constexpr int32_t PROMOTE_FROM = 50, PROMOTE_ALL = 70;
+	const uint64 mapid = pc_jobid2mapid(job_id);
+	const uint64 base_class = mapid & MAPID_FIRSTMASK;
+	if ((mapid & (JOBL_2 | JOBL_THIRD | JOBL_FOURTH)) != 0 || base_class == MAPID_NOVICE
+		|| base_class == MAPID_GUNSLINGER || base_class == MAPID_NINJA)
+		return job_id;
 
 	const int32_t map_level = map_category == 1 ? 0 : population_map_mob_level(map_id);
-	int32_t lo, hi, spread;
-	if (map_level > 0) {
-		spread = std::max(3, map_level / 10);
-		lo = map_level - spread;
-		hi = map_level + spread;
-	} else {
-		spread = TOWN_LEVEL_SPREAD;
-		lo = TOWN_LEVEL_MIN;
-		hi = TOWN_LEVEL_MAX;
-	}
-	hi = std::min(std::max(hi, floor_level + spread), cap);
-	lo = std::max(std::min(lo, hi - spread), floor_level);
-	const int32_t base = std::max<int32_t>(population_roll_closed_range(static_cast<int16_t>(lo), static_cast<int16_t>(hi)), 1);
+	if (map_level < PROMOTE_FROM)
+		return job_id;
+	if (map_level < PROMOTE_ALL
+		&& static_cast<int32_t>(rnd() % (PROMOTE_ALL - PROMOTE_FROM)) >= map_level - PROMOTE_FROM)
+		return job_id;
 
-	// Job levels come fast early on, hence the root: a level 60 Knight (range 45-99) is about job 26.
+	std::vector<uint16_t> seconds;
+	for (const uint64 branch : { JOBL_2_1, JOBL_2_2 }) {
+		// Bard and Dancer are one class by sex; the shell's sex follows the job.
+		for (const int32 sex : { SEX_MALE, SEX_FEMALE }) {
+			const int32 second = pc_mapid2jobid(base_class | branch, sex);
+			if (second > 0 && std::find(seconds.begin(), seconds.end(), second) == seconds.end()
+				&& population_engine_find_any(static_cast<uint16_t>(second)) != nullptr)
+				seconds.push_back(static_cast<uint16_t>(second));
+		}
+	}
+	return seconds.empty() ? job_id : seconds[rnd() % seconds.size()];
+}
+
+/// A second class of the six first classes' lines goes on as players do: transcendent on
+/// population_engine_trans_pct of rolls (Knight to Lord Knight), and a third class when `level` is past
+/// 99, where a second class stops (Knight to Rune Knight, Lord Knight to its transcendent Rune Knight), never
+/// otherwise. `level`: a party member's own, or one rolled in the map's band, whose class then rolls its
+/// level on the same side of 99; population_step_down_job takes back what the level cannot be (a Lord
+/// Knight below 60). Taekwons, Gunslingers, Ninjas and Super Novices stay.
+static uint16_t population_advance_job(uint16_t job_id, int32_t level)
+{
+	uint64 mapid = pc_jobid2mapid(job_id);
+	const uint64 base_class = mapid & MAPID_FIRSTMASK;
+	if ((mapid & JOBL_2) == 0 || (mapid & (JOBL_THIRD | JOBL_FOURTH | JOBL_BABY)) != 0
+		|| base_class < MAPID_SWORDMAN || base_class > MAPID_THIEF)
+		return job_id;
+	if ((mapid & JOBL_UPPER) == 0 && static_cast<int32_t>(rnd() % 100) < battle_config.population_engine_trans_pct)
+		mapid |= JOBL_UPPER;
+	if (pop_levels::third_class_level(level))
+		mapid |= JOBL_THIRD;
+	const int32 advanced = population_job_of_sex(mapid, job_id);
+	return advanced > 0 ? static_cast<uint16_t>(advanced) : job_id;
+}
+
+/// The job a shell takes on this map: a first class steps up on a map players hunt on after their job change
+/// (population_promote_job_for_map), a second class may be transcendent or a third class
+/// (population_advance_job), and a class that cannot be this low steps down, so a Poring field holds Novices
+/// and new first classes instead of level 55 Knights (population_step_down_job). A few levels of slack keep the
+/// step for maps clearly too low.
+static uint16_t population_step_down_job_for_map(uint16_t job_id, int16_t map_id, uint8_t map_category);
+
+static uint16_t population_fit_job_to_map(uint16_t job_id, int16_t map_id, uint8_t map_category)
+{
+	const uint16_t promoted = population_promote_job_for_map(job_id, map_id, map_category);
+	const PopulationLevelBand band = population_map_level_band(map_id, map_category);
+	const uint16_t advanced = population_advance_job(promoted,
+		population_roll_closed_range(static_cast<int16_t>(band.lo), static_cast<int16_t>(band.hi)));
+	return population_step_down_job_for_map(advanced, map_id, map_category);
+}
+
+/// The class a shell of at most `level` can be: one whose floor is above it steps down, a third class to its
+/// transcendent second class (Rune Knight to Lord Knight, as a player levelling there would be), a transcendent
+/// second class to its second class (High Priest to Priest), a second class to its first class (Knight to
+/// Swordsman, Super Novice to Novice), a first class to a Novice.
+static uint16_t population_step_down_job(uint16_t job_id, int32_t level)
+{
+	uint16_t job = job_id;
+	for (int32_t step = 0; step < 4; step++) {
+		int32_t floor_level, cap;
+		population_class_level_range(job, floor_level, cap);
+		if (floor_level <= level)
+			break;
+		const uint64 mapid = pc_jobid2mapid(job);
+		int32 lower_job = -1;
+		if ((mapid & JOBL_THIRD) && (mapid & JOBL_2)) // an expanded Super Novice has no transcendent second class
+			lower_job = population_job_of_sex((mapid & ~static_cast<uint64>(JOBL_THIRD)) | JOBL_UPPER, job);
+		if (lower_job <= 0) {
+			const uint64 lower = (mapid & (JOBL_THIRD | JOBL_FOURTH)) ? (mapid & MAPID_FIRSTMASK)
+				: (mapid & JOBL_2) && (mapid & JOBL_UPPER) ? (mapid & ~static_cast<uint64>(JOBL_UPPER))
+				: (mapid & JOBL_2) ? (mapid & MAPID_FIRSTMASK) : MAPID_NOVICE;
+			lower_job = population_job_of_sex(lower, job);
+		}
+		if (lower_job < 0 || lower_job == job)
+			break;
+		job = static_cast<uint16_t>(lower_job);
+	}
+	return job;
+}
+
+/// The stepping down for a map: a few levels of slack over its band keep it for maps clearly too low.
+static uint16_t population_step_down_job_for_map(uint16_t job_id, int16_t map_id, uint8_t map_category)
+{
+	static constexpr int32_t FLOOR_SLACK = 5;
+	return population_step_down_job(job_id, population_map_level_band(map_id, map_category).hi + FLOOR_SLACK);
+}
+
+/// Roll a shell's base and job level for a map: around the map's band, within what the
+/// class allows (population_fit_job_to_map has already made the class fit).
+/// `party_level`: the level a party's place says (pop_party_roll_plan), kept within what the class allows.
+static void population_roll_map_levels(uint16_t job_id, int16_t map_id, uint8_t map_category, int16_t& base_level, int16_t& job_level,
+	int32_t party_level = 0)
+{
+	const int32_t max_job = std::max(1, static_cast<int32_t>(job_db.get_maxJobLv(job_id)));
+	int32_t floor_level, cap;
+	population_class_level_range(job_id, floor_level, cap);
+
+	int32_t base;
+	if (party_level > 0) {
+		base = std::clamp(party_level, floor_level, std::max(floor_level, cap));
+	} else {
+		const PopulationLevelBand band = population_map_level_band(map_id, map_category);
+		const int32_t hi = std::min(std::max(band.hi, floor_level + band.spread), cap);
+		const int32_t lo = std::max(std::min(band.lo, hi - band.spread), floor_level);
+		base = std::max<int32_t>(population_roll_closed_range(static_cast<int16_t>(lo), static_cast<int16_t>(hi)), 1);
+	}
+
+	// Job levels come fast early on, hence the root: a level 70 Knight (range 55-99) is about job 29.
 	const double progress = cap > floor_level ? static_cast<double>(base - floor_level) / (cap - floor_level) : 1.0;
 	const int32_t jitter = max_job / 10;
 	const int32_t job = 1 + static_cast<int32_t>(std::sqrt(progress) * (max_job - 1))
@@ -302,34 +553,72 @@ static uint16_t population_pick_gear(const std::vector<uint16_t>& pool, int32_t 
 	return wearable.empty() ? 0 : wearable[rnd() % wearable.size()];
 }
 
-/// Weapon for a shell too low for its whole weapon pool: the plainest of the same kind,
-/// because the gear sets start at level 18-26 and a bare-handed Archer looks broken.
-static uint16_t population_starter_weapon(const std::vector<uint16_t>& pool, int32_t level)
+/// Can this job and sex wear the item at all? The class and sex part of pc_isequip
+/// (pc_isItemClass and its job bit), for a shell that is not built yet.
+static bool population_job_can_wear(uint16_t job_id, char sex, const item_data& item)
+{
+	if (item.sex != SEX_BOTH && item.sex != (sex == 'M' ? SEX_MALE : SEX_FEMALE))
+		return false;
+	const uint64 mapid = pc_jobid2mapid(job_id);
+	const size_t index = (mapid & JOBL_2_1) ? 1 : (mapid & JOBL_2_2) ? 2 : 0;
+	if ((item.class_base[index] & (1ULL << (mapid & MAPID_FIRSTMASK))) == 0)
+		return false;
+	if (mapid & (JOBL_THIRD | JOBL_FOURTH))
+		return (item.class_upper & (ITEMJ_THIRD | ITEMJ_THIRD_UPPER | ITEMJ_THIRD_BABY | ITEMJ_FOURTH)) != 0;
+	if (mapid & JOBL_UPPER)
+		return (item.class_upper & ITEMJ_UPPER) != 0;
+	if (mapid & JOBL_BABY)
+		return (item.class_upper & ITEMJ_BABY) != 0;
+	return (item.class_upper & ITEMJ_NORMAL) != 0;
+}
+
+/// Weapon for a shell too low for its whole weapon pool, because the gear sets start at
+/// level 18-26 and a bare-handed Archer looks broken: the plainest weapon of the pool's
+/// kind that this job and sex can wear at this level. Plainest is the lowest weapon level,
+/// then the lowest item id, which is the classic shop weapon (Knife, Sword, Javelin, Axe,
+/// Club, Rod, Bow, Waghnak, Book, Six Shooter, ...). Candidates are cached per job, sex
+/// and kind.
+static uint16_t population_starter_weapon(const std::vector<uint16_t>& pool, uint16_t job_id, char sex, int32_t level)
 {
 	if (pool.empty())
 		return 0;
-	const std::shared_ptr<item_data> id = item_db.find(pool[0]);
-	if (id == nullptr || id->type != IT_WEAPON)
+	const std::shared_ptr<item_data> model = item_db.find(pool[0]);
+	if (model == nullptr || model->type != IT_WEAPON)
 		return 0;
-	uint16_t starter = 0;
-	switch (id->subtype) {
-		case W_DAGGER:   starter = 1201; break; // Knife
-		case W_1HSWORD:
-		case W_2HSWORD:  starter = 1101; break; // Sword
-		case W_MACE:     starter = 1501; break; // Club
-		case W_STAFF:
-		case W_2HSTAFF:  starter = 1601; break; // Rod
-		case W_BOW:      starter = 1701; break; // Bow
-		case W_REVOLVER: starter = 13100; break; // Six Shooter
-		default: break;
+
+	static std::unordered_map<uint32_t, std::vector<uint16_t>> cache;
+	const uint32_t key = (static_cast<uint32_t>(job_id) << 16) | (static_cast<uint32_t>(sex == 'M') << 8) | model->subtype;
+	auto it = cache.find(key);
+	if (it == cache.end()) {
+		std::vector<std::shared_ptr<item_data>> found;
+		for (const auto& entry : item_db) {
+			const std::shared_ptr<item_data>& id = entry.second;
+			if (id->type == IT_WEAPON && id->subtype == model->subtype && id->nameid <= UINT16_MAX
+				&& population_job_can_wear(job_id, sex, *id))
+				found.push_back(id);
+		}
+		std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) {
+			return a->weapon_level != b->weapon_level ? a->weapon_level < b->weapon_level : a->nameid < b->nameid;
+		});
+		std::vector<uint16_t> ids;
+		ids.reserve(found.size());
+		for (const auto& id : found)
+			ids.push_back(static_cast<uint16_t>(id->nameid));
+		it = cache.emplace(key, std::move(ids)).first;
 	}
-	return population_item_fits_level(starter, level) ? starter : 0;
+	for (const uint16_t nameid : it->second) {
+		if (population_item_fits_level(nameid, level))
+			return nameid;
+	}
+	return 0;
 }
 
 /// Fit a stat rolled for a profile's level range to the level the shell got, since a level
 /// 10 Knight with 80 STR could not exist. Profiles with no stats have no range to scale,
-/// so they get an even spread a character of that level could afford.
-static uint16_t population_scale_stat(uint16_t rolled, int32_t level, const PopulationEngine* pop_cfg, bool has_stat_range)
+/// so they get an even spread a character of that level could afford. `max_stat`: the job's (99, a third
+/// class 130).
+static uint16_t population_scale_stat(uint16_t rolled, int32_t level, const PopulationEngine* pop_cfg, bool has_stat_range,
+	int32_t max_stat)
 {
 	int32_t stat;
 	if (has_stat_range) {
@@ -339,16 +628,7 @@ static uint16_t population_scale_stat(uint16_t rolled, int32_t level, const Popu
 	} else {
 		stat = population_roll_closed_range(static_cast<int16_t>(5 + level * 2 / 5), static_cast<int16_t>(5 + level * 3 / 5));
 	}
-	return static_cast<uint16_t>(cap_value(stat, 1, 99));
-}
-
-/// Points to raise a stat from 1, the same steps as pc_need_status_point up to 99.
-static int32_t population_stat_cost(int32_t stat)
-{
-	int32_t cost = 0;
-	for (int32_t value = 1; value < stat; value++)
-		cost += 2 + (value - 1) / 10;
-	return cost;
+	return static_cast<uint16_t>(cap_value(stat, 1, max_stat));
 }
 
 /// Shrink the six stats evenly until they cost no more than a character of this level has
@@ -363,7 +643,7 @@ static void population_fit_stats_to_level(mmo_charstatus& status, int32_t level)
 	for (int32_t percent = 100; percent > 0; percent -= 5) {
 		int32_t cost = 0;
 		for (const uint16_t* stat : stats)
-			cost += population_stat_cost(std::max(1, *stat * percent / 100));
+			cost += pop_levels::stat_cost(std::max(1, *stat * percent / 100));
 		if (cost <= budget || percent == 5) {
 			for (uint16_t* stat : stats)
 				*stat = static_cast<uint16_t>(std::max(1, *stat * percent / 100));
@@ -523,7 +803,7 @@ TIMER_FUNC(population_engine_chat_timer) {
 			pool = population_chat_db().lines_for_category("hunt");
 		// Fallback to profile pool.
 		if ((!pool || pool->empty()) && equipment)
-			pool = population_chat_db().pool_for_profile(population_engine_chat_profile_key(equipment.get()));
+			pool = population_chat_db().pool_for_profile(population_shell_chat_profile_key(raw_sd, equipment.get()));
 		if (pool == nullptr || pool->empty())
 			continue;
 
@@ -589,7 +869,7 @@ static bool population_engine_deliver_chat_reply_locked(map_session_data* bot_sd
 		std::shared_ptr<PopulationEngine> equipment = population_engine_db_for_shell(bot_sd).find(bot_sd->status.class_);
 		if (equipment == nullptr)
 			return false;
-		pool = population_chat_db().pool_for_profile(population_engine_chat_profile_key(equipment.get()));
+		pool = population_chat_db().pool_for_profile(population_shell_chat_profile_key(bot_sd, equipment.get()));
 	}
 	if (!pool || pool->empty())
 		return false;
@@ -696,11 +976,17 @@ static void population_engine_destroy_failed_spawn(map_session_data* sd);
 
 /// Count population shells on a specific map.
 /// job_id = UINT16_MAX counts all jobs; otherwise counts only shells matching that job.
+/// nostalRE: the job a shell counts as for spawn quotas: its spawn-table job, which may be
+/// higher than the class it took for a low map (population_fit_job_to_map).
+static uint16_t population_shell_quota_job(const map_session_data* sd) {
+    return sd->pop.spawn_job != 0 ? sd->pop.spawn_job : static_cast<uint16_t>(sd->status.class_);
+}
+
 static size_t population_engine_count_shells_on_map(int16_t map_id, uint16_t job_id = UINT16_MAX) {
     size_t count = 0;
     for (map_session_data* sd : g_population_engine_pcs) {
         if (sd && sd->m == map_id) {
-            if (job_id == UINT16_MAX || sd->status.class_ == job_id)
+            if (job_id == UINT16_MAX || population_shell_quota_job(sd) == job_id)
                 count++;
         }
     }
@@ -716,7 +1002,7 @@ static size_t population_engine_count_shells_on_map_for_profile(
     size_t count = 0;
     for (map_session_data* sd : g_population_engine_pcs) {
         if (!sd || sd->m != map_id) continue;
-        const uint16_t c = static_cast<uint16_t>(sd->status.class_);
+        const uint16_t c = population_shell_quota_job(sd); // nostalRE
         for (uint16_t j : jobs) {
             if (c == j) { ++count; break; }
         }
@@ -733,6 +1019,90 @@ static size_t population_engine_count_vendors_on_map(int16_t map_id) {
             ++count;
     }
     return count;
+}
+
+// nostalRE: a shop sign over a Kafra or a warp portal takes the taps meant for it, so
+// vendor shells keep this many cells from every NPC (warps are NPCs too).
+static constexpr int16 POP_VENDOR_NPC_CLEARANCE = 3;
+
+static int32 pop_count_bl_sub(block_list*, va_list) {
+	return 1;
+}
+
+/// nostalRE: the shop kinds the app's settings allow (PopVendorGoods bits).
+static uint8_t pop_vendor_goods_enabled() {
+	return (battle_config.population_engine_vendor_loot ? PopVendorGoods::Loot : 0)
+		| (battle_config.population_engine_vendor_supplies ? PopVendorGoods::Supplies : 0)
+		| (battle_config.population_engine_vendor_gear ? PopVendorGoods::Gear : 0);
+}
+
+/// nostalRE: the shop a vendor of this job opens. `ok` false: none it may open (its kinds are
+/// switched off, or its keys name no entry). `entry` nullptr with `ok`: the built-in stock, a supply shop.
+struct PopVendorPick {
+	bool ok = false;
+	const PopulationVendorEntry* entry = nullptr;
+};
+
+static PopVendorPick pop_pick_vendor_shop(const PopulationEngine* pe, bool roll) {
+	const uint8_t enabled = pop_vendor_goods_enabled();
+	std::vector<std::pair<const PopulationVendorEntry*, uint32_t>> shops;
+	auto add = [&](const std::string& key, uint32_t weight) {
+		const PopulationVendorEntry* e = population_vendor_db().find(key);
+		if (e != nullptr && (e->goods & enabled) != 0)
+			shops.emplace_back(e, weight);
+	};
+	if (pe != nullptr && !pe->vendor_keys.empty()) {
+		for (const auto& kw : pe->vendor_keys)
+			add(kw.first, kw.second);
+	} else if (pe != nullptr && !pe->vendor_key.empty()) {
+		add(pe->vendor_key, 1);
+	} else {
+		PopVendorPick builtin;
+		builtin.ok = (enabled & PopVendorGoods::Supplies) != 0;
+		return builtin;
+	}
+	PopVendorPick pick;
+	if (shops.empty())
+		return pick;
+	pick.ok = true;
+	pick.entry = shops.front().first;
+	if (!roll || shops.size() == 1)
+		return pick;
+	uint64_t total = 0;
+	for (const auto& s : shops)
+		total += s.second;
+	uint64_t r = static_cast<uint64_t>(rnd()) % total;
+	for (const auto& s : shops) {
+		if (r < s.second) {
+			pick.entry = s.first;
+			break;
+		}
+		r -= s.second;
+	}
+	return pick;
+}
+
+/// nostalRE: a map's vendor placement, if its Tier is among the towns the settings give shops.
+static const PopulationVendorPlacement* pop_vendor_placement(const char* map_name) {
+	const PopulationVendorPlacement* vp = population_vendor_db().vendor_placement_for_map(std::string(map_name));
+	if (vp == nullptr || vp->tier > battle_config.population_engine_vendor_towns)
+		return nullptr;
+	return vp;
+}
+
+/// nostalRE: shops on a map: its MaxVendors (0 = 12) times population_engine_vendor_pct, at least 1.
+static int32_t pop_vendor_target(const PopulationVendorPlacement& vp) {
+	const int32_t base = vp.max_vendors > 0 ? vp.max_vendors : 12;
+	const int64_t out = static_cast<int64_t>(base) * battle_config.population_engine_vendor_pct / 100;
+	return static_cast<int32_t>(out < 1 ? 1 : out);
+}
+
+/// nostalRE: can a vendor shell set up on this cell: a vending cell, clear of NPCs.
+static bool pop_vendor_cell_ok(int16 m, int16 x, int16 y) {
+	if (map_getcell(m, x, y, CELL_CHKNOVENDING))
+		return false;
+	const int16 r = POP_VENDOR_NPC_CLEARANCE;
+	return map_foreachinallarea(pop_count_bl_sub, m, x - r, y - r, x + r, y + r, BL_NPC) == 0;
 }
 
 
@@ -770,8 +1140,8 @@ void population_engine_shell_release(map_session_data* sd)
 	// torn down by another path; bail before any further access.
 	if (map_id2bl(sd->id) != sd)
 		return;
-	if (sd->pop.companion_owner != 0)
-		party_companion_remove(*sd, PARTY_MEMBER_WITHDRAW_LEAVE); // nostalRE: while its party id is the real one
+	population_engine_companion_dismiss(*sd, false, nullptr); // nostalRE: while its party id is the real one
+	population_party_detach(*sd); // nostalRE: its place in a shell party is free again
 	sd->status.party_id = 0; // clear fake population party ID before teardown
 	g_pop_chat_next_tick.erase(sd->id);
 	population_engine_path_erase_for_pc(sd->id);
@@ -892,9 +1262,11 @@ static uint32_t population_engine_allocate_index()
 ///                  Used by the VendorPlacement-driven pass which controls its own
 ///                  population target via PopulationVendorPlacement::max_vendors.
 /// Returns the number of shells actually spawned.
+/// nostalRE: `party`: the shell is for this place in a shell party: the party's job on the member's cell at
+/// the camp, counted by the quota as `job_hint` all the same (a party takes its members out of the map's budget).
 static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint = UINT16_MAX,
                                   size_t* tick_budget = nullptr, uint8_t map_category = 0,
-                                  bool bypass_existing_check = false)
+                                  bool bypass_existing_check = false, const PopPartySpawn* party = nullptr)
 {
 	if (want == 0)
 		return 0;
@@ -922,8 +1294,7 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 
 	// Pre-compute vendor placement and build the vendor position snapshot once for the
 	// entire batch to avoid O(N_slots × N_shells) re-walks of g_population_engine_pcs.
-	const PopulationVendorPlacement *map_vp =
-		population_vendor_db().vendor_placement_for_map(std::string(mapdata->name));
+	const PopulationVendorPlacement *map_vp = pop_vendor_placement(mapdata->name); // nostalRE: Tier
 	std::vector<std::pair<int16, int16>> vendor_positions_here;
 	if (map_vp && (map_vp->min_spacing > 0 || map_vp->max_vendors > 0)) {
 		vendor_positions_here.reserve(g_population_engine_pcs.size());
@@ -943,10 +1314,12 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 		// Pre-resolve the equipment/behavior for this slot so vendor placement constraints
 		// can be applied to the cell pick (vendors are restricted to specific maps/areas
 		// and must respect a minimum spacing from other vendor shells).
-		const uint16_t pre_job_id = (job_hint != UINT16_MAX && pcdb_checkid(job_hint))
-			? job_hint : get_random_job_id();
+		const uint16_t pre_job_id = party != nullptr ? party->job
+			: (job_hint != UINT16_MAX && pcdb_checkid(job_hint)) ? job_hint : get_random_job_id();
 		PopulationDbSource pre_src = PopulationDbSource::Main;
-		auto pre_equipment = population_engine_find_any(pre_job_id, &pre_src);
+		// a party's place may be a transcendent or third class (pop_party_roll_plan), dressed as its second class
+		auto pre_equipment = party != nullptr ? population_engine_find_line(pre_job_id, &pre_src)
+			: population_engine_find_any(pre_job_id, &pre_src);
 		if (!pre_equipment) {
 			const uint16_t base_job = get_base_job(pre_job_id);
 			if (base_job != pre_job_id)
@@ -979,7 +1352,7 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 			if (cat_beh != PopulationBehavior::None)
 				eff_beh = cat_beh;
 		}
-		const bool is_vendor_spawn = (eff_beh == PopulationBehavior::Vendor);
+		const bool is_vendor_spawn = party == nullptr && (eff_beh == PopulationBehavior::Vendor);
 
 		// Vendor placement — use the map-level entry pre-computed before the slot loop.
 		const PopulationVendorPlacement *vp = is_vendor_spawn ? map_vp : nullptr;
@@ -989,16 +1362,27 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 		// placement entry is dropped here so towns/etc. cannot accumulate vendors.
 		if (is_vendor_spawn && !vp && population_vendor_db().any_vendor_placements())
 			continue;
+		if (is_vendor_spawn && map_getmapflag(map_id, MF_NOVENDING)) // nostalRE: as for players
+			continue;
+		// nostalRE: AI shops off, or every shop this job may open is a kind switched off: no
+		// merchant sitting there with no shop (the placement pass counts open shops only).
+		if (is_vendor_spawn && (!battle_config.population_engine_vending_enable
+			|| !pop_pick_vendor_shop(pre_equipment.get(), false).ok))
+			continue;
 
 		// Enforce MaxVendors cap. vendor_positions_here was built before this loop
 		// and is updated after each successful vendor spawn below.
+		// nostalRE: the same count as the placement pass's target, or it stops short of it
 		if (vp && vp->max_vendors > 0 &&
-		    static_cast<int>(vendor_positions_here.size()) >= vp->max_vendors)
+		    static_cast<int>(vendor_positions_here.size()) >= pop_vendor_target(*vp))
 			continue; // map full of vendors already
 
 		// Find a walkable spawn position.
 		int x = 0, y = 0;
-		if (mapdata->xs > 0 && mapdata->ys > 0) {
+		if (party != nullptr) { // nostalRE: its cell at the camp
+			x = party->x;
+			y = party->y;
+		} else if (mapdata->xs > 0 && mapdata->ys > 0) {
 			int16_t sx = 0, sy = 0;
 
 			// Determine search area. Default keeps a 50-cell border on large maps,
@@ -1042,6 +1426,7 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 				if (sy >= mapdata->ys) sy = static_cast<int16_t>(mapdata->ys - 1);
 				if (!map_getcell(map_id, sx, sy, CELL_CHKPASS)) continue;
 				if (!cell_far_enough(sx, sy)) continue;
+				if (is_vendor_spawn && !pop_vendor_cell_ok(map_id, sx, sy)) continue; // nostalRE
 				x = sx; y = sy;
 				break;
 			}
@@ -1063,7 +1448,8 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 				sy = static_cast<int16_t>(lo_y + (rnd() % span_y));
 				if (map_search_freecell(nullptr, map_id, &sx, &sy,
 					std::min<int16_t>(static_cast<int16_t>(span_x / 2 + 4), 20),
-					std::min<int16_t>(static_cast<int16_t>(span_y / 2 + 4), 20), 1)) {
+					std::min<int16_t>(static_cast<int16_t>(span_y / 2 + 4), 20), 1)
+					&& pop_vendor_cell_ok(map_id, sx, sy)) { // nostalRE: spacing may give, NPCs may not
 					x = sx; y = sy;
 				}
 			}
@@ -1074,6 +1460,33 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 		// Use the pre-resolved job/equipment (may have been used to enforce vendor placement).
 		uint16_t job_id = pre_job_id;
 		auto equipment = pre_equipment;
+
+		// nostalRE: a class that cannot be this low steps down (Knight to Swordsman to Novice),
+		// with that class's gear and behaviour. It still counts as its spawn-table job
+		// (pop.spawn_job), or the map would refill without end. Vendors keep their class.
+		// A party's place names its class, fitted to the map already.
+		if (battle_config.population_engine_map_levels && !is_vendor_spawn && party == nullptr) {
+			const uint16_t fitted_job = population_fit_job_to_map(job_id, map_id, map_category);
+			if (fitted_job != job_id) {
+				job_id = fitted_job;
+				pre_src = PopulationDbSource::Main;
+				equipment = population_engine_find_line(fitted_job, &pre_src);
+			}
+		}
+
+		// nostalRE: a personality: a build for this class (its gear, stats, names) and a temperament.
+		// Vendors keep their entry; they get a temperament all the same.
+		std::shared_ptr<const PopBuild> build;
+		std::shared_ptr<const PopTemperament> temperament;
+		population_personality_db().roll(job_id, build, temperament);
+		if (party != nullptr && !party->build.empty()) { // its place in the party says which
+			if (const auto named = population_personality_db().find_build(party->build, job_id))
+				build = named;
+		}
+		if (build != nullptr && equipment != nullptr && !is_vendor_spawn)
+			equipment = population_apply_build(*equipment, *build);
+		else
+			build = nullptr; // nothing to lay it over (no population_engine.yml entry), or a vendor
 
 		// Gender (job-locked wins; then YAML Sex; else random).
 		char sex;
@@ -1093,7 +1506,7 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 		// nostalRE: the level comes first, since it decides what the shell can wear.
 		int16_t map_base_level = -1, map_job_level = -1;
 		if (battle_config.population_engine_map_levels)
-			population_roll_map_levels(job_id, map_id, map_category, map_base_level, map_job_level);
+			population_roll_map_levels(job_id, map_id, map_category, map_base_level, map_job_level, party != nullptr ? party->level : 0);
 
 		// Pick one item randomly from each equipment pool (empty pool = no item in that slot).
 		auto pick_pool = [map_base_level](const std::vector<uint16_t>& p) -> uint16_t {
@@ -1106,7 +1519,7 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 		if (equipment) {
 			weapon      = pick_pool(equipment->weapon_pool);
 			if (weapon == 0 && map_base_level >= 0)
-				weapon = population_starter_weapon(equipment->weapon_pool, map_base_level);
+				weapon = population_starter_weapon(equipment->weapon_pool, job_id, sex, map_base_level);
 			shield      = pick_pool(equipment->shield_pool);
 			head_top    = pick_pool(equipment->head_top_pool);
 			head_mid    = pick_pool(equipment->head_mid_pool);
@@ -1116,6 +1529,8 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 			skip_arrow  = equipment->skip_arrow;
 		} else {
 			weapon = get_job_weapon(job_id);
+			if (map_base_level >= 0 && !population_item_fits_level(weapon, map_base_level)) // nostalRE
+				weapon = population_starter_weapon({ weapon }, job_id, sex, map_base_level);
 			if (rnd() % 2 == 0) {
 				struct item_data* sid = itemdb_search(2101);
 				if (sid && (sid->equip & EQP_SHIELD))
@@ -1140,6 +1555,11 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 			map_base_level, map_job_level);
 
 		if (sd) {
+			// nostalRE: the quota counts this, not a stepped-down class or a party's
+			sd->pop.spawn_job = party != nullptr && job_hint != UINT16_MAX ? job_hint : pre_job_id;
+			population_shell_take_personality(sd, build, temperament); // nostalRE
+			if (party != nullptr)
+				population_party_attach(*sd, party->group, party->member);
 			g_population_engine_pcs.push_back(sd);
 			g_population_engine_count++;
 			g_population_engine_stats.total_created++;
@@ -1264,6 +1684,51 @@ static void pop_release_vacant_shells(size_t max_global) {
 		population_engine_shell_release(sd);
 }
 
+static int32 pop_collect_browsed_shop_sub(map_session_data* sd, va_list ap) {
+	auto* browsed = va_arg(ap, std::unordered_set<int32>*);
+	if (sd->vended_id != 0 && !population_engine_is_population_pc(sd->id))
+		browsed->insert(sd->vended_id);
+	return 0;
+}
+
+/// nostalRE: vendor shells whose shift is over pack up, and the placement pass that runs
+/// next opens new ones on other cells of the area, so stalls move over a long session.
+/// A shop a player has open waits a minute and looks again.
+static void pop_end_vendor_shifts() {
+	if (battle_config.population_engine_vendor_shift_max_ms <= 0)
+		return;
+	const t_tick now = gettick();
+	std::unordered_set<int32> browsed; // vender_id of the shops players have open
+	bool browsed_built = false;
+	std::vector<map_session_data*> done;
+	auto it = g_population_engine_pcs.begin();
+	while (it != g_population_engine_pcs.end()) {
+		map_session_data* sd = *it;
+		if (sd == nullptr || !sd->state.active || sd->prev == nullptr || !sd->state.vending
+			|| sd->pop.vendor_shift_end == 0 || DIFF_TICK(now, sd->pop.vendor_shift_end) < 0) {
+			++it;
+			continue;
+		}
+		if (!browsed_built) {
+			map_foreachpc(pop_collect_browsed_shop_sub, &browsed);
+			browsed_built = true;
+		}
+		if (browsed.count(sd->vender_id) != 0) {
+			sd->pop.vendor_shift_end = now + 60000;
+			++it;
+			continue;
+		}
+		done.push_back(sd);
+		it = g_population_engine_pcs.erase(it);
+		if (g_population_engine_count.load() > 0)
+			g_population_engine_count--;
+		if (g_population_engine_stats.active_units > 0)
+			g_population_engine_stats.active_units--;
+	}
+	for (map_session_data* sd : done)
+		population_engine_shell_release(sd);
+}
+
 /// population_engine_density_pct applied to a spawn table count; a populated count never rounds to 0.
 static int32_t pop_density_scaled(int32_t v) {
 	const int32 pct = battle_config.population_engine_density_pct;
@@ -1271,6 +1736,257 @@ static int32_t pop_density_scaled(int32_t v) {
 		return v;
 	const int64_t out = static_cast<int64_t>(v) * pct / 100;
 	return static_cast<int32_t>(out < 1 ? 1 : out);
+}
+
+// ---- nostalRE: shell parties (db/population_party.yml) -------------------------------------
+// Shells that play as a party: a leader at a camp, a support by them, roamers who hunt around it
+// and come back for heals and buffs, on some maps a Bard and Dancer singing and a Professor
+// giving SP. What a member does is runtime/population_party.cpp's; here the parties are made and
+// filled. A party is made when its map comes alive and takes its members out of the map's budget:
+// the spawner, about to add a shell to the map, gives it to a party with a free place instead
+// (pop_party_claim), and the quota still counts it as the job it was going to be.
+// Switch: population_engine_parties.
+
+/// The levels a map's parties are: its entry's Levels, or below its monsters (pop_levels::party_default).
+static pop_levels::Range pop_party_levels(const PopPartyMap& pm, int16 m)
+{
+	if (pm.level_hi > 0)
+		return { pm.level_lo, pm.level_hi };
+	const int32_t map_level = population_map_mob_level(m);
+	if (map_level > 0)
+		return pop_levels::party_default(map_level);
+	const PopulationLevelBand band = population_map_level_band(m, 2);
+	return { band.lo, band.hi };
+}
+
+/// "LF> party {map} {level}+": the map's name and the party's lowest level, rounded down to a five.
+static std::string pop_party_title(const std::string& templ, int16 m, int32_t level)
+{
+	std::string title = templ;
+	const struct map_data* mapdata = map_getmapdata(m);
+	population_engine_chat_replace_all(title, "{map}", mapdata != nullptr ? mapdata->name : "");
+	population_engine_chat_replace_all(title, "{level}", std::to_string(level >= 5 ? level - level % 5 : level));
+	if (title.size() >= CHATROOM_TITLE_SIZE)
+		title.resize(CHATROOM_TITLE_SIZE - 1);
+	return title;
+}
+
+/// Who a new party is made of: each slot rolled (is it there, how many, which job), each member a level in
+/// the party's window (g.level_lo-hi) and the class it can be at that level. A member too low for its class
+/// gets the class below it (Priest to Acolyte, Knight to Swordsman), so on a map where second classes start
+/// a party has some, and a slot whose duty needs the class itself is left out: no songs without a Bard, no
+/// Soul Exchange without a Professor, no support from a Novice. The other slots' second classes may be
+/// transcendent or, high enough, third classes (population_advance_job), a few in Magmarings' 95-110.
+static void pop_party_roll_plan(PopPartyGroup& g, const PopPartyMap& pm)
+{
+	const PopPartyTemplate& tpl = *g.tpl;
+	const bool map_levels = battle_config.population_engine_map_levels != 0;
+	// `roll`: the member's level in the window, -1: rolled (a performer's partner takes the performer's)
+	const auto add = [&g, map_levels](const PopPartySlot& slot, size_t slot_index, uint16_t job, const std::vector<std::string>& skill_sets,
+			bool keep_class, int32_t roll = -1) -> int {
+		if (g.members.size() >= MAX_PARTY)
+			return -1;
+		const pop_levels::Range window = { g.level_lo, g.level_hi };
+		if (roll < 0)
+			roll = static_cast<int32_t>(rnd() % static_cast<uint32_t>(std::max(1, window.hi - window.lo + 1)));
+		// a slot whose duty needs its class keeps it; the others go on as players do (a Lord Knight, a Rune Knight)
+		const uint16_t advanced = map_levels && !keep_class ? population_advance_job(job, window.lo + roll) : job;
+		const uint16_t fitted = map_levels ? population_step_down_job(advanced, window.lo + roll) : job;
+		if (fitted != job && keep_class)
+			return -1;
+		PopPartyMember member;
+		member.duty = slot.duty;
+		member.slot = static_cast<uint8_t>(slot_index);
+		member.job = fitted;
+		if (map_levels) {
+			int32_t floor_level, cap;
+			population_class_level_range(fitted, floor_level, cap);
+			member.level = pop_levels::member_level(window, roll, { floor_level, cap });
+		}
+		// a skill set is for the class it was written for: a slot of Priests and Acolytes names one of each, and
+		// each member takes the closest to its class — its own, then its transcendent (or the class it is the
+		// transcendent of), then its line's. A Paladin takes paladin_camp over crusader_camp; a Royal Guard
+		// with no set of its own takes its line's.
+		const uint64 mine = pc_jobid2mapid(fitted);
+		int best = 0;
+		for (const std::string& set : skill_sets) {
+			const uint16_t set_job = population_skill_db().set_job(set);
+			if (set_job == 0)
+				continue;
+			const uint64 theirs = pc_jobid2mapid(set_job);
+			const int score = theirs == mine ? 3
+				: (theirs & ~static_cast<uint64>(JOBL_UPPER)) == (mine & ~static_cast<uint64>(JOBL_UPPER)) ? 2
+				: (theirs & MAPID_SECONDMASK) == (mine & MAPID_SECONDMASK) ? 1 : 0;
+			if (score > best) {
+				best = score;
+				member.skill_set = set;
+			}
+		}
+		for (const std::string& build : slot.builds) {
+			if (population_personality_db().find_build(build, fitted) != nullptr) {
+				member.build = build;
+				break;
+			}
+		}
+		g.members.push_back(member);
+		return static_cast<int>(g.members.size()) - 1;
+	};
+
+	// in the order a short budget fills them: a party of a leader and two killers, not of a leader and a band
+	for (const PopPartyDuty duty : { PopPartyDuty::Anchor, PopPartyDuty::Support, PopPartyDuty::Roamer, PopPartyDuty::Performer, PopPartyDuty::Battery }) {
+		for (size_t i = 0; i < tpl.slots.size(); i++) {
+			const PopPartySlot& slot = tpl.slots[i];
+			if (slot.duty != duty)
+				continue;
+			const int32_t chance = pm.chance[static_cast<size_t>(duty)] >= 0 ? pm.chance[static_cast<size_t>(duty)] : slot.chance;
+			int32_t count = rnd_value(slot.count_min, slot.count_max);
+			if (duty == PopPartyDuty::Anchor) {
+				if (!g.members.empty())
+					continue; // one leader
+				count = 1;
+			} else if (static_cast<int32_t>(rnd() % 100) >= chance) {
+				continue;
+			}
+			// a leader who does not heal needs someone who does
+			if (duty == PopPartyDuty::Support && count == 0 && !g.members.empty() && !pop_party_member_heals(g, g.members.front()))
+				count = 1;
+			for (int32_t n = 0; n < count; n++) {
+				const uint16_t* job = pop_pick_weighted(slot.jobs);
+				if (job == nullptr)
+					break;
+				const int index = add(slot, i, *job, slot.skill_sets, duty == PopPartyDuty::Performer || duty == PopPartyDuty::Battery);
+				if (index < 0)
+					continue;
+				if (duty == PopPartyDuty::Support && !pop_party_job_heals(g.members[index].job)) {
+					g.members.pop_back();
+					continue;
+				}
+				if (duty == PopPartyDuty::Performer && slot.partner_job != 0) {
+					const int partner = add(slot, i, slot.partner_job, slot.partner_skill_sets, true,
+						map_levels ? std::max(0, g.members[index].level - g.level_lo) : -1);
+					if (partner < 0) {
+						g.members.pop_back();
+						continue;
+					}
+					g.members[index].pair = static_cast<int16>(partner);
+					g.members[partner].pair = static_cast<int16>(index);
+				}
+			}
+		}
+	}
+}
+
+/// Makes the parties of the maps that are alive and ends those of maps that are not.
+static void pop_parties_maintain()
+{
+	for (auto it = g_pop_parties.begin(); it != g_pop_parties.end();) {
+		if (battle_config.population_engine_parties && pop_map_is_live(it->second.m)) {
+			++it;
+			continue;
+		}
+		population_party_disband(it->second);
+		it = g_pop_parties.erase(it);
+	}
+	if (!battle_config.population_engine_parties)
+		return;
+
+	for (const auto& pm : population_party_db().maps()) {
+		const int16 mid = map_mapname2mapid(pm->map.c_str());
+		if (mid < 0 || !pop_map_is_live(mid))
+			continue;
+		for (const auto& wanted : pm->parties) {
+			const std::shared_ptr<const PopPartyTemplate> tpl = population_party_db().find(wanted.first);
+			if (tpl == nullptr)
+				continue;
+			size_t on_map = 0, of_kind = 0;
+			for (const auto& entry : g_pop_parties) {
+				if (entry.second.m != mid)
+					continue;
+				on_map++;
+				if (entry.second.tpl->name == tpl->name)
+					of_kind++;
+			}
+			// as many as the map's entry says, scaled like the crowd they come out of
+			for (const size_t want = static_cast<size_t>(pop_density_scaled(wanted.second)); of_kind < want; of_kind++, on_map++) {
+				PopPartyGroup g;
+				g.m = mid;
+				g.tpl = tpl;
+				bool placed = false;
+				if (on_map < pm->camps.size()) {
+					g.camp_x = pm->camps[on_map].first;
+					g.camp_y = pm->camps[on_map].second;
+					placed = map_getcell(mid, g.camp_x, g.camp_y, CELL_CHKPASS) != 0;
+					if (!placed)
+						ShowWarning("Population engine: party camp %d,%d on '%s' is not walkable; picking a spot.\n", g.camp_x, g.camp_y, pm->map.c_str());
+				}
+				if (!placed && !pop_party_pick_camp(mid, g.camp_x, g.camp_y))
+					break; // no room on the map now; tried again next time
+				const pop_levels::Range levels = pop_party_levels(*pm, mid);
+				const pop_levels::Range window = pop_levels::party_window(levels,
+					static_cast<int32_t>(rnd() % static_cast<uint32_t>(levels.hi - levels.lo + 1)));
+				g.level_lo = window.lo;
+				g.level_hi = window.hi;
+				if (!tpl->recruit.empty() && static_cast<int32_t>(rnd() % 100) < tpl->recruit_chance)
+					g.title = pop_party_title(tpl->recruit[rnd() % tpl->recruit.size()], mid, g.level_lo);
+				g.id = ++g_pop_party_serial;
+				pop_party_roll_plan(g, *pm);
+				if (g.members.empty())
+					continue;
+				g_pop_parties[g.id] = std::move(g);
+			}
+		}
+	}
+}
+
+/// A free place in one of the map's parties, for the shell the spawner is about to add.
+static bool pop_party_claim(int16 m, PopPartySpawn& out)
+{
+	for (auto& entry : g_pop_parties) {
+		PopPartyGroup& g = entry.second;
+		if (g.m != m)
+			continue;
+		for (size_t i = 0; i < g.members.size(); i++) {
+			PopPartyMember& member = g.members[i];
+			if (member.shell_id != 0 || member.spawn_fails >= 3)
+				continue;
+			pop_party_pick_spot(g, i);
+			out.group = g.id;
+			out.member = i;
+			out.job = member.job;
+			out.x = member.spot_x;
+			out.y = member.spot_y;
+			out.build = member.build;
+			out.level = member.level;
+			return true;
+		}
+	}
+	return false;
+}
+
+/// The spawner could not make the shell (no free index, the job has no entry): after three tries the place stays empty.
+static void pop_party_claim_failed(const PopPartySpawn& claim)
+{
+	const auto it = g_pop_parties.find(claim.group);
+	if (it != g_pop_parties.end() && claim.member < it->second.members.size())
+		it->second.members[claim.member].spawn_fails++;
+}
+
+void population_engine_report_parties(int fd, int16_t map_id)
+{
+	population_party_report(fd, map_id);
+}
+
+static void pop_party_ask_to_join(map_session_data& player, map_session_data& member, bool by_whisper); // party companions
+static TIMER_FUNC(pop_party_join_ask_timer);
+
+/// A player walked into a party leader's chat room: they ask to join.
+void population_engine_on_chat_join(map_session_data& sd, int32_t owner_id)
+{
+	map_session_data* leader = map_id2sd(owner_id);
+	if (leader == nullptr || !population_engine_is_population_pc(leader->id) || leader->pop.party_group == 0
+		|| population_engine_is_population_pc(sd.id))
+		return;
+	pop_party_ask_to_join(sd, *leader, false);
 }
 
 TIMER_FUNC(population_engine_autosummon_timer)
@@ -1316,6 +2032,8 @@ TIMER_FUNC(population_engine_autosummon_timer)
 	// nostalRE: before the cap check, so shells on dead maps cannot hold the whole cap
 	if (battle_config.population_engine_demand_spawn)
 		pop_release_vacant_shells(max_global);
+	pop_end_vendor_shifts(); // nostalRE
+	pop_parties_maintain(); // nostalRE: before the fill below, which gives the parties their members
 
 	if (g_population_engine_count.load() >= max_global)
 		return 0;
@@ -1374,6 +2092,13 @@ TIMER_FUNC(population_engine_autosummon_timer)
 					if (pbudget != nullptr && *pbudget == 0) return true;
 					if (g_population_engine_count.load() >= max_global) return true;
 					const uint16_t pick = profile_jobs[rnd() % profile_jobs.size()];
+					// nostalRE: a party on the map with a free place takes the shell
+					PopPartySpawn party_place;
+					if (category != 1 && pop_party_claim(mid, party_place)) {
+						if (autosummon_fill_map(mid, 1, pick, pbudget, category, /*bypass_existing_check=*/true, &party_place) == 0)
+							pop_party_claim_failed(party_place);
+						continue;
+					}
 					autosummon_fill_map(mid, 1, pick, pbudget, category, /*bypass_existing_check=*/true);
 				}
 				if (g_population_engine_count.load() >= max_global) return true;
@@ -1408,19 +2133,22 @@ TIMER_FUNC(population_engine_autosummon_timer)
 					pe.town_behavior    == PopulationBehavior::Vendor ||
 					pe.field_behavior   == PopulationBehavior::Vendor ||
 					pe.dungeon_behavior == PopulationBehavior::Vendor;
-				if (is_vendor)
+				// nostalRE: and a shop it may open under the app's settings
+				if (is_vendor && pop_pick_vendor_shop(&pe, false).ok)
 					g_pop_vendor_job_pool.push_back(it->first);
 			}
 			g_pop_vendor_job_pool_built = true;
 		}
 
-		if (!g_pop_vendor_job_pool.empty() && population_vendor_db().any_vendor_placements()) {
+		if (battle_config.population_engine_vending_enable // nostalRE: AI shops off, no shop merchants
+			&& !g_pop_vendor_job_pool.empty() && population_vendor_db().any_vendor_placements()) {
 			for (const auto &kv : population_vendor_db().vendor_placements()) {
 				if (pbudget != nullptr && *pbudget == 0) break;
 				if (g_population_engine_count.load() >= max_global) break;
 
 				const PopulationVendorPlacement &vp = kv.second;
-				const int target = pop_density_scaled(vp.max_vendors > 0 ? vp.max_vendors : 12); // nostalRE: density
+				if (vp.tier > battle_config.population_engine_vendor_towns) continue; // nostalRE
+				const int target = pop_vendor_target(vp); // nostalRE: population_engine_vendor_pct
 				const int16 mid  = map_mapname2mapid(vp.map.c_str());
 				if (mid < 0) continue;
 				if (!pop_map_is_live(mid)) continue; // nostalRE: demand spawn
@@ -1447,6 +2175,7 @@ TIMER_FUNC(population_engine_autosummon_timer)
 }
 
 static void pop_companions_maintain(); // nostalRE
+static bool pop_companion_on_death(map_session_data &shell); // nostalRE
 
 /// Tick a single bot if it qualifies. Called for each block_list within range
 /// of a real PC. Dedupes via a per-pass set so two real PCs sharing view of the
@@ -1512,12 +2241,14 @@ TIMER_FUNC(population_engine_global_combat_timer)
 		return 0;
 
 	pop_companions_maintain(); // nostalRE: before the tick below, which only reaches shells near a player
+	population_party_check_joins(); // nostalRE: a player gone from the shell party they joined
 
 	// Proximity-driven tick: each real PC scans its viewport for bots.
 	// No round-robin / budget needed — work is bounded by real-player count.
 	s_pop_combat_tick_ctx ctx;
 	ctx.ticked.reserve(64);
 	map_foreachpc(pop_combat_tick_per_real_pc, &ctx);
+	population_party_tick_unseen(ctx.ticked); // nostalRE: a party's roamers come back from out of sight
 	return 0;
 }
 
@@ -1537,6 +2268,8 @@ TIMER_FUNC(population_engine_respawn_shell_timer)
 		return 0;
 	}
 	if (!pc_isdead(sd))
+		return 0;
+	if (population_party_respawn(*sd)) // nostalRE: a shell party's member gets up at its camp
 		return 0;
 
 	const int16_t spawn_map = sd->pop.spawn_map_id;
@@ -1595,6 +2328,8 @@ void population_engine_on_shell_death(map_session_data *sd)
 {
 	if (!sd)
 		return;
+	if (pop_companion_on_death(*sd)) // nostalRE: a companion stays down until revived (pop_companions_maintain)
+		return;
 	if (!population_engine_shell_is_mortal(sd)) {
 		ShowDebug("PopEngine death: shell %u (%s) has no Mortal flag — no respawn scheduled.\n",
 			sd->id, sd->status.name);
@@ -1609,7 +2344,11 @@ void population_engine_on_shell_death(map_session_data *sd)
 		sd->pop.respawn_timer = INVALID_TIMER;
 	}
 	// Schedule respawn 5 s after death, matching typical mob respawn feel.
-	sd->pop.respawn_timer = add_timer(gettick() + 5000, population_engine_respawn_shell_timer, sd->id, 0);
+	// nostalRE: a party member lies there longer: for the party's healer when they saw it fall, else as long
+	// as a player takes to walk back from town; it gets up at the camp (population_party.cpp).
+	const t_tick party_delay = population_party_respawn_delay(*sd);
+	sd->pop.party_down = party_delay > 0;
+	sd->pop.respawn_timer = add_timer(gettick() + (party_delay > 0 ? party_delay : 5000), population_engine_respawn_shell_timer, sd->id, 0);
 }
 
 void population_engine_on_shell_kills_player(map_session_data *killer_sd, map_session_data *victim_sd)
@@ -1625,7 +2364,7 @@ void population_engine_on_shell_kills_player(map_session_data *killer_sd, map_se
 		// Fallback: find the shell's profile pool.
 		std::shared_ptr<PopulationEngine> equipment = population_engine_db_for_shell(killer_sd).find(killer_sd->status.class_);
 		if (equipment)
-			pool = population_chat_db().pool_for_profile(population_engine_chat_profile_key(equipment.get()));
+			pool = population_chat_db().pool_for_profile(population_shell_chat_profile_key(killer_sd, equipment.get()));
 	}
 	if (!pool || pool->empty())
 		return;
@@ -1659,6 +2398,7 @@ void do_init_population_engine() {
 	add_timer_func_list(population_engine_chat_timer, "population_engine_chat_timer");
 	add_timer_func_list(population_engine_global_combat_timer, "population_engine_global_combat_timer");
 	add_timer_func_list(population_engine_respawn_shell_timer, "population_engine_respawn_shell_timer");
+	add_timer_func_list(pop_party_join_ask_timer, "pop_party_join_ask_timer");
 	population_engine_path_register_timer_funcs();
 }
 
@@ -1674,6 +2414,12 @@ void do_init_population_engine_load_databases() {
 		ShowWarning("Population engine: population_chat.yml missing or invalid; chat disabled until fixed.\n");
 	if (!population_skill_db().load())
 		ShowWarning("Population engine: population_skill_db.yml missing or invalid; no per-job skill overrides loaded.\n");
+	// nostalRE: after the skill db, whose skill sets the builds name
+	if (!population_personality_db().load())
+		ShowWarning("Population engine: population_personality.yml missing or invalid; shells play without personalities.\n");
+	// nostalRE: after the skill db too, for the skill sets its slots name
+	if (!population_party_db().load())
+		ShowWarning("Population engine: population_party.yml missing or invalid; shells form no parties.\n");
 	// Shared templates DB MUST load before the three job DBs so GearSet/Profile
 	// references in the job files can resolve via fallback lookup.
 	if (!population_shared_db().load())
@@ -1775,6 +2521,20 @@ bool population_engine_reload_equipment(uint32_t *out_entry_count)
 		ShowStatus("Population engine: population_skill_db.yml reloaded (%zu jobs).\n", population_skill_db().job_count());
 	else
 		ShowWarning("Population engine: population_skill_db.yml reload failed (missing or invalid).\n");
+
+	// nostalRE: personalities name skill sets, so after the skill db. Shells keep the one they rolled.
+	if (population_personality_db().reload())
+		ShowStatus("Population engine: population_personality.yml reloaded (%zu builds, %zu temperaments).\n",
+			population_personality_db().build_count(), population_personality_db().temperament_count());
+	else
+		ShowWarning("Population engine: population_personality.yml reload failed (missing or invalid).\n");
+
+	// nostalRE: parties on the map keep the template they were made from
+	if (population_party_db().reload())
+		ShowStatus("Population engine: population_party.yml reloaded (%zu parties, %zu maps).\n",
+			population_party_db().template_count(), population_party_db().maps().size());
+	else
+		ShowWarning("Population engine: population_party.yml reload failed (missing or invalid).\n");
 
 	const bool chat_re = population_chat_db().reload();
 	if (chat_re)
@@ -1962,12 +2722,14 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 		sd->status.luk = static_cast<uint16_t>(90 + (rnd() % 20));
 	}
 	if (map_base_level >= 0) {
-		sd->status.str  = population_scale_stat(sd->status.str,  map_base_level, pop_cfg, pop_cfg != nullptr && pop_cfg->str_min >= 0);
-		sd->status.agi  = population_scale_stat(sd->status.agi,  map_base_level, pop_cfg, pop_cfg != nullptr && pop_cfg->agi_min >= 0);
-		sd->status.vit  = population_scale_stat(sd->status.vit,  map_base_level, pop_cfg, pop_cfg != nullptr && pop_cfg->vit_min >= 0);
-		sd->status.int_ = population_scale_stat(sd->status.int_, map_base_level, pop_cfg, pop_cfg != nullptr && pop_cfg->intl_min >= 0);
-		sd->status.dex  = population_scale_stat(sd->status.dex,  map_base_level, pop_cfg, pop_cfg != nullptr && pop_cfg->dex_min >= 0);
-		sd->status.luk  = population_scale_stat(sd->status.luk,  map_base_level, pop_cfg, pop_cfg != nullptr && pop_cfg->luk_min >= 0);
+		const std::shared_ptr<s_job_info> job_info = job_db.find(sd->status.class_);
+		const auto max_stat = [&job_info](e_params param) { return job_info != nullptr ? static_cast<int32_t>(job_info->max_param[param]) : 99; };
+		sd->status.str  = population_scale_stat(sd->status.str,  map_base_level, pop_cfg, pop_cfg != nullptr && pop_cfg->str_min >= 0, max_stat(PARAM_STR));
+		sd->status.agi  = population_scale_stat(sd->status.agi,  map_base_level, pop_cfg, pop_cfg != nullptr && pop_cfg->agi_min >= 0, max_stat(PARAM_AGI));
+		sd->status.vit  = population_scale_stat(sd->status.vit,  map_base_level, pop_cfg, pop_cfg != nullptr && pop_cfg->vit_min >= 0, max_stat(PARAM_VIT));
+		sd->status.int_ = population_scale_stat(sd->status.int_, map_base_level, pop_cfg, pop_cfg != nullptr && pop_cfg->intl_min >= 0, max_stat(PARAM_INT));
+		sd->status.dex  = population_scale_stat(sd->status.dex,  map_base_level, pop_cfg, pop_cfg != nullptr && pop_cfg->dex_min >= 0, max_stat(PARAM_DEX));
+		sd->status.luk  = population_scale_stat(sd->status.luk,  map_base_level, pop_cfg, pop_cfg != nullptr && pop_cfg->luk_min >= 0, max_stat(PARAM_LUK));
 		population_fit_stats_to_level(sd->status, map_base_level);
 	}
 
@@ -2019,7 +2781,7 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 	sd->canequip_tick     = 0;
 	sd->cantalk_tick      = 0;
 	sd->canskill_tick     = 0;
-	sd->state.autocast    = 1; // bypass skill_isNotOk checks that prevent skill spam
+	// nostalRE: no state.autocast: it made every skill free (skill_consume_requirement), so shells never ran short of SP
 	sd->cansendmail_tick  = 0;
 	sd->idletime          = tick;
 
@@ -2558,6 +3320,12 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
     // Run the full Script: once to execute side-effect commands (setriding, setfalcon, etc.).
     if (init_script != nullptr)
         run_script(init_script, 0, sd->id, fake_nd->id);
+    // nostalRE: a third class rides its own mount. A Rune Knight has its Knight's Script, whose Peco is a
+    // dragon for it; a Mechanic's skills need its Mado Gear, which the Blacksmith's Script does not give.
+    if ((sd->class_ & MAPID_THIRDMASK) == MAPID_RUNE_KNIGHT && pc_isriding(sd))
+        pc_setoption(sd, (sd->sc.option & ~OPTION_RIDING) | OPTION_DRAGON1);
+    if ((sd->class_ & MAPID_THIRDMASK) == MAPID_MECHANIC)
+        pc_setoption(sd, sd->sc.option | OPTION_MADOGEAR, MADO_ROBOT);
 
     // Register the filtered Script: (side-effect commands stripped) as a persistent
     // bonus_script so bonus commands survive every future status_calc_pc call.
@@ -2679,10 +3447,15 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 
 		// Vending economy: stock cart and open a real vend.
 		if (battle_config.population_engine_vending_enable) {
-			// Look up optional per-job vendor config from population_vendors.yml.
-			const PopulationVendorEntry *vendor_cfg = nullptr;
-			if (pop_cfg && !pop_cfg->vendor_key.empty())
-				vendor_cfg = population_vendor_db().find(pop_cfg->vendor_key);
+			// nostalRE: one of the shops its VendorKeys allow, by weight, among the kinds switched on.
+			const PopVendorPick shop = pop_pick_vendor_shop(pop_cfg, true);
+			if (!shop.ok) {
+				ShowDebug("Population engine: vendor shell '%s' has no shop the settings allow; released.\n", sd->status.name);
+				population_engine_shell_release(sd);
+				return nullptr;
+			}
+			const PopulationVendorEntry *vendor_cfg = shop.entry;
+			sd->pop.vendor_key = vendor_cfg != nullptr ? vendor_cfg->key : std::string();
 
 			// Determine vend title (vendor_cfg title > VendorMessage > fallback "Shop").
 			const char *vend_title = "Shop";
@@ -2785,7 +3558,12 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 								// Apply ItemFlags filters at cache time (filters are part of the vendor key).
 								const bool is_equip = (idata->equip != 0);
 								if (is_equip && !vendor_cfg->allow_equipment) continue;
-								if (idata->type == IT_CARD       && !vendor_cfg->allow_cards)  continue;
+								// nostalRE: cards by the app's setting too, never an MVP's
+								if (idata->type == IT_CARD) {
+									const bool cards = vendor_cfg->allow_cards
+										|| (vendor_cfg->cards_by_setting && battle_config.population_engine_vendor_cards);
+									if (!cards || mdb->get_bosstype() == BOSSTYPE_MVP) continue;
+								}
 								if (idata->type == IT_ETC        && !vendor_cfg->allow_etc)    continue;
 								if ((idata->type == IT_HEALING ||
 								     idata->type == IT_USABLE  ||
@@ -2811,6 +3589,9 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 				// per_shell is set, source_mids was shuffled above so the primary
 				// dungeon contributes first and siblings only top-up the deficit.
 				const size_t collect_target = static_cast<size_t>(std::max(max_slots * 6, 60));
+				// nostalRE: cards (only there when allowed) drop far too rarely to make the
+				// top-rate cut, so they collect apart and get slots of their own below.
+				std::vector<t_itemid> card_pool;
 				for (int16 src_mid : source_mids) {
 					if (drop_pool.size() >= collect_target) break;
 					const std::vector<DropEntry> &mid_pool = get_mid_pool(src_mid);
@@ -2819,7 +3600,11 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 						auto sit2 = seen.find(de.nameid);
 						if (sit2 == seen.end()) {
 							seen[de.nameid] = de.rate;
-							drop_pool.push_back(de);
+							auto cdata = item_db.find(de.nameid);
+							if (cdata && cdata->type == IT_CARD)
+								card_pool.push_back(de.nameid);
+							else
+								drop_pool.push_back(de);
 						} else if (de.rate > sit2->second) {
 							sit2->second = de.rate;
 						}
@@ -2840,6 +3625,13 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 				// even one item to a failed add ends up below MaxSlots.
 				const int stock_cap = max_slots * 2;
 				int count = 0;
+				// nostalRE: up to two cards first, one of each, at CardPrice
+				for (size_t c = 0; c < card_pool.size() && c < 2; ++c) {
+					const size_t j = c + static_cast<size_t>(rnd()) % (card_pool.size() - c);
+					std::swap(card_pool[c], card_pool[j]);
+					stock.push_back({ card_pool[c], 1, vendor_cfg->card_price });
+					++count;
+				}
 				for (const auto &de : drop_pool) {
 					if (count >= stock_cap) break;
 					auto idata = item_db.find(de.nameid);
@@ -2917,6 +3709,10 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 				tmp_item.nameid = vs.nameid;
 				tmp_item.amount = 1;
 				tmp_item.identify = 1;
+				// nostalRE: vending_openvending refuses the whole shop over one untradeable item,
+				// and pc_cart_additem only checks the cart restriction, so drop those here.
+				if (!itemdb_cantrade(&tmp_item, pc_get_group_level(sd), pc_get_group_level(sd)))
+					continue;
 				if (pc_cart_additem(sd, &tmp_item, slot_amount, LOG_TYPE_NONE) != ADDITEM_SUCCESS)
 					continue;
 
@@ -2930,19 +3726,38 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 				if (cart_idx < 0) continue;
 
 				// price_override 0 = use item buy price (prevents sell-back arbitrage).
-				const uint32 price = vs.price_override > 0
+				const uint32 base_price = vs.price_override > 0
 					? vs.price_override
 					: static_cast<uint32>(id->value_buy > 0 ? id->value_buy : 100);
+				// nostalRE: the app's shop prices setting
+				const uint64 scaled = static_cast<uint64>(base_price) * battle_config.population_engine_vendor_price_pct / 100;
+				const uint32 price = static_cast<uint32>(std::max<uint64>(1, std::min<uint64>(scaled, static_cast<uint64>(battle_config.vending_max_value))));
 				*(uint16*)(vend_data + vend_count * 8 + 0) = static_cast<uint16>(cart_idx + 2);
 				*(uint16*)(vend_data + vend_count * 8 + 2) = static_cast<uint16>(slot_amount);
 				*(uint32*)(vend_data + vend_count * 8 + 4) = price;
 				vend_count++;
 			}
 
+			// nostalRE: a vendor without a shop is a merchant sitting there for nothing, and the
+			// placement pass, which counts open shops, would add another next to it every tick.
+			int8 vend_fail = 5; // no valid item
 			if (vend_count > 0) {
 				sd->state.prevend = 1;
-				vending_openvending(*sd, vend_title, vend_data, vend_count, nullptr);
+				vend_fail = vending_openvending(*sd, vend_title, vend_data, vend_count, nullptr);
 			}
+			if (vend_fail != 0) {
+				ShowWarning("Population engine: vendor shell '%s' on '%s' could not open its shop (VendorKey '%s', %d items, error %d); released.\n",
+					sd->status.name, map_getmapdata(sd->m)->name, pop_cfg != nullptr ? pop_cfg->vendor_key.c_str() : "",
+					vend_count, static_cast<int>(vend_fail));
+				population_engine_shell_release(sd);
+				return nullptr;
+			}
+			// nostalRE: its shift; when it ends a new vendor opens elsewhere in the area
+			const int32 shift_min = std::max<int32>(0, battle_config.population_engine_vendor_shift_min_ms);
+			const int32 shift_max = std::max<int32>(shift_min, battle_config.population_engine_vendor_shift_max_ms);
+			if (battle_config.population_engine_vendor_shift_max_ms > 0)
+				sd->pop.vendor_shift_end = gettick() + shift_min
+					+ (shift_max > shift_min ? static_cast<t_tick>(rnd() % static_cast<uint32>(shift_max - shift_min + 1)) : 0);
 		}
 	}
 
@@ -3761,6 +4576,7 @@ void population_engine_stop() {
     g_chat_cursor = 0;
     for (map_session_data* sd : to_release)
         population_engine_shell_release(sd);
+    g_pop_parties.clear(); // nostalRE: their members are gone
     population_engine_write_count_sql(0);
     ShowStatus("Population engine: Stopped.\n");
 }
@@ -3784,13 +4600,52 @@ void population_engine_report_levels(int fd, int16_t map_id)
 			const int16 i = psd->equip_index[slot];
 			return i >= 0 ? static_cast<uint32>(psd->inventory.u.items_inventory[i].nameid) : 0u;
 		};
-		safesnprintf(msg, sizeof(msg), "shell job %s lv %d/%d stats %d/%d/%d/%d/%d/%d weapon %u armor %u shoes %u hp %u/%u %s",
-			job_name(psd->status.class_), psd->status.base_level, psd->status.job_level,
+		const uint16_t quota_job = population_shell_quota_job(psd);
+		char job[64];
+		if (quota_job != psd->status.class_)
+			safesnprintf(job, sizeof(job), "%s(from %s)", job_name(psd->status.class_), job_name(quota_job));
+		else
+			safestrncpy(job, job_name(psd->status.class_), sizeof(job));
+		safesnprintf(msg, sizeof(msg), "shell job %s lv %d/%d stats %d/%d/%d/%d/%d/%d weapon %u armor %u shoes %u hp %u/%u %s %s react %u prec %u acts %u/%u pauses %u",
+			job, psd->status.base_level, psd->status.job_level,
 			psd->status.str, psd->status.agi, psd->status.vit, psd->status.int_, psd->status.dex, psd->status.luk,
 			worn(EQI_HAND_R), worn(EQI_ARMOR), worn(EQI_SHOES),
-			psd->status.hp, psd->status.max_hp, population_engine_shell_is_mortal(psd) ? "mortal" : "immortal");
+			psd->status.hp, psd->status.max_hp, population_engine_shell_is_mortal(psd) ? "mortal" : "immortal",
+			population_shell_personality_name(psd).c_str(), psd->pop.reaction_ms, psd->pop.precision,
+			psd->pop.acts_skill, psd->pop.acts_melee, psd->pop.pauses);
 		clif_displaymessage(fd, msg);
 	}
+}
+
+/// nostalRE: one chat line for each vendor shell on the map (@populate vendors).
+void population_engine_report_vendors(int fd, int16_t map_id)
+{
+	char msg[CHAT_SIZE_MAX];
+	const t_tick now = gettick();
+	size_t shops = 0;
+	for (map_session_data* psd : g_population_engine_pcs) {
+		if (psd == nullptr || psd->m != map_id || !psd->state.vending)
+			continue;
+		++shops;
+		const long long left = psd->pop.vendor_shift_end != 0 ? static_cast<long long>(DIFF_TICK(psd->pop.vendor_shift_end, now)) / 1000 : -1;
+		int cards = 0;
+		for (int i = 0; i < psd->vend_num; ++i) {
+			std::shared_ptr<item_data> id = item_db.find(psd->cart.u.items_cart[psd->vending[i].index].nameid);
+			if (id != nullptr && id->type == IT_CARD)
+				++cards;
+		}
+		const uint32 first_item = psd->vend_num > 0 ? static_cast<uint32>(psd->cart.u.items_cart[psd->vending[0].index].nameid) : 0;
+		const uint32 first_price = psd->vend_num > 0 ? psd->vending[0].value : 0;
+		safesnprintf(msg, sizeof(msg), "vendor aid %d at %d,%d key %s items %d cards %d first %u@%u clear %s shift %llds \"%s\"",
+			psd->id, psd->x, psd->y, psd->pop.vendor_key.empty() ? "-" : psd->pop.vendor_key.c_str(), psd->vend_num, cards,
+			first_item, first_price, pop_vendor_cell_ok(psd->m, psd->x, psd->y) ? "yes" : "no", left, psd->message);
+		clif_displaymessage(fd, msg);
+	}
+	const map_data* md = map_getmapdata(map_id);
+	const PopulationVendorPlacement* vp = md != nullptr ? pop_vendor_placement(md->name) : nullptr;
+	safesnprintf(msg, sizeof(msg), "vendors %zu of %d on this map", shops,
+		vp != nullptr ? pop_vendor_target(*vp) : 0);
+	clif_displaymessage(fd, msg);
 }
 
 size_t population_engine_get_count() {
@@ -3847,11 +4702,29 @@ void population_engine_combat_shell_stop(map_session_data *sd)
 //
 // A companion holds a member slot in its owner's real party on this map server only (party_companion_add): the party
 // window, skills and no-friendly-fire all work through the normal party code, and the char-server never hears of it.
-// Its damage is logged as the owner's (mob_log_damage), and it takes no EXP, zeny or items (party_exp_share,
-// party_share_loot). It leaves with its owner, and nothing brings it back after a restart.
+//
+// g_pop_companions is the one record of who is whose. Party slots follow from it: party_recv_info drops the
+// companions' slots before it takes the char-server's member list, then population_engine_companions_reattach puts
+// back the ones this record still holds. Every way out (whispered leave, expel, the owner leaving or logging out,
+// a broken party, a closed map, a full party on resync, the shell's release) goes through
+// population_engine_companion_dismiss, and pop_companions_maintain dismisses any companion whose owner, party or
+// slot is gone, so a path this misses heals on the next tick.
+//
+// A companion is a party member: its damage is its own, so it takes its share of the EXP like a player would
+// (and the share is lost, pc_gainexp), while loot priority on its kills goes to its owner (mob_dead), since a shell
+// cannot use items. It can die. Resurrection and the like work on it as on a player; if nobody revives it, it gets
+// up next to its owner when they change map or after population_engine_companion_revive_ms. Nothing brings
+// companions back after a restart.
 // ============================================================
 
-static std::vector<int32> g_pop_companions; // shell ids; the shells' own pop.companion_owner is what counts
+struct PopCompanion {
+	uint32 owner_char_id;
+	int32 party_id;
+	bool was_mortal; ///< the shell's own Mortal flag, given back when it leaves
+	t_tick died_at;  ///< 0 while alive
+};
+
+static std::unordered_map<int32, PopCompanion> g_pop_companions; // shell id -> companion
 
 static constexpr int POP_COMPANION_WARP_CELLS = 20;      // further from the owner than this: warp, don't walk
 static constexpr int POP_COMPANION_STUCK_CELLS = 5;      // this far and not moving for
@@ -3863,12 +4736,201 @@ static void pop_companion_whisper(map_session_data &to, map_session_data &shell,
 		clif_wis_message(&to, shell.status.name, message, strlen(message) + 1, pc_get_group_level(&shell));
 }
 
+/// A shell party's leader, when it is on the map: the one who greets a player who joins.
+static map_session_data *pop_party_leader_sd(const PopPartyGroup &g)
+{
+	for (const PopPartyMember &member : g.members)
+		if (member.duty == PopPartyDuty::Anchor)
+			return pop_party_member_sd(g, member);
+	return nullptr;
+}
+
+/// `speaker` answers a player who asked to join: in a whisper, or aloud from the chat room.
+static void pop_party_answer(map_session_data &player, map_session_data &speaker, const char *message, bool by_whisper)
+{
+	if (by_whisper) {
+		pop_companion_whisper(player, speaker, message);
+		return;
+	}
+	char line[CHAT_SIZE_MAX + NAME_LENGTH * 2];
+	safesnprintf(line, sizeof(line), "%s : %s", speaker.status.name, message);
+	clif_GlobalMessage(speaker, line, CHAT_WOS);
+}
+
+/// Why the shell party can't take the player now (empty: it can).
+static std::string pop_party_why_not(const map_session_data &player, const PopPartyGroup &g)
+{
+	if (g.party_id != 0) {
+		if (g.party_id == player.status.party_id)
+			return "You're with us already!";
+		const map_session_data *other = map_charid2sd(static_cast<int32>(g.player_char_id));
+		return std::string("Sorry, we're with ") + (other != nullptr ? other->status.name : "someone") + " now. Ask them for an invite!";
+	}
+	if (player.status.party_id != 0)
+		return "You're in a party already. Leave it, then come and join us!";
+	if (player.party_creating || player.party_joining || player.pop.companion_pending != 0 || player.pop.party_join_pending != 0)
+		return "One moment, your party isn't ready yet.";
+	if (player.m != g.m)
+		return "Come and find us first.";
+	return {};
+}
+
+/// The name a player's party takes when they join the shell party: its leader's ("Ragnar Party"), else
+/// `speaker`'s, else the player's own.
+static std::string pop_party_camp_name(const PopPartyGroup &g, const map_session_data *speaker, const map_session_data &player)
+{
+	for (const map_session_data *sd : { static_cast<const map_session_data *>(pop_party_leader_sd(g)), speaker, &player }) {
+		if (sd == nullptr)
+			continue;
+		std::string name = pop_manners::camp_party_name(sd->status.name);
+		if (!name.empty())
+			return name;
+	}
+	return "Camp Party";
+}
+
+/// A player asked `member`'s shell party to take them (its leader's chat room, or a whispered "party"), and the
+/// member has read it. A player in no party gets the party's invite, as from a player: the party is made only when
+/// they take it (population_engine_party_invite_reply).
+static void pop_party_on_join_request(map_session_data &player, map_session_data &member, bool by_whisper)
+{
+	PopPartyGroup *g = pop_party_group(&member);
+	if (g == nullptr)
+		return;
+	const auto answer = [&](const char *message) { pop_party_answer(player, member, message, by_whisper); };
+	if (const std::string why = pop_party_why_not(player, *g); !why.empty()) {
+		answer(why.c_str());
+		return;
+	}
+	const int32 invite_id = pop_party_fake_id(g->id);
+	if (player.party_invite != 0) {
+		answer(player.party_invite == invite_id ? "Check your party invite!" : "Answer your other party invite first.");
+		return;
+	}
+	if (player.status.disable_partyinvite) {
+		answer("You're refusing party invites. Allow them, then ask us again!");
+		return;
+	}
+	answer("Sure! Sending you an invite.");
+	player.party_invite = invite_id;
+	player.party_invite_account = member.id;
+	clif_party_invite_as(player, invite_id, pop_party_camp_name(*g, &member, player).c_str());
+}
+
+/// A player's ask to join a shell party, answered once the member has read it and typed (pop_manners).
+struct PopJoinAsk {
+	int32 member_id = 0;
+	bool by_whisper = false;
+	int32 chat_id = 0; ///< the leader's chat room they asked from (by_whisper: none)
+};
+static std::unordered_map<int32, PopJoinAsk> g_pop_join_asks; ///< by the player's id: one at a time
+
+static TIMER_FUNC(pop_party_join_ask_timer)
+{
+	const auto it = g_pop_join_asks.find(id);
+	if (it == g_pop_join_asks.end())
+		return 0;
+	const PopJoinAsk ask = it->second;
+	g_pop_join_asks.erase(it);
+	map_session_data *player = map_id2sd(id);
+	map_session_data *member = map_id2sd(ask.member_id);
+	if (player == nullptr || member == nullptr || member->pop.party_group == 0)
+		return 0;
+	if (!ask.by_whisper && player->chatID != ask.chat_id)
+		return 0; // they walked out before the answer
+	pop_party_on_join_request(*player, *member, ask.by_whisper);
+	return 0;
+}
+
+/// The player asks: the member answers a moment later, as a player would (its reaction, reading, typing).
+static void pop_party_ask_to_join(map_session_data &player, map_session_data &member, bool by_whisper)
+{
+	if (g_pop_join_asks.find(player.id) != g_pop_join_asks.end())
+		return; // the answer to their last ask is on its way
+	g_pop_join_asks[player.id] = PopJoinAsk{ member.id, by_whisper, by_whisper ? 0 : static_cast<int32>(player.chatID) };
+	static constexpr int ANSWER_CHARS = 28; // about what the answers run to
+	add_timer(gettick() + pop_manners::reply_delay_ms(member.pop.reaction_ms, ANSWER_CHARS, static_cast<int>(rnd() % 100)),
+		pop_party_join_ask_timer, player.id, 0);
+}
+
+/// The player took the shell party's invite: a party named for its leader is made for them, which the members
+/// join once it exists (pop_party_join_ready), as companions do. It shares EXP evenly.
+static void pop_party_take_player(map_session_data &player, PopPartyGroup &g, map_session_data *speaker)
+{
+	const auto say = [&](const char *message) {
+		if (speaker != nullptr)
+			pop_companion_whisper(player, *speaker, message);
+	};
+	if (const std::string why = pop_party_why_not(player, g); !why.empty()) {
+		say(why.c_str());
+		return;
+	}
+	char name[NAME_LENGTH];
+	safestrncpy(name, pop_party_camp_name(g, speaker, player).c_str(), sizeof(name));
+	player.pop.party_join_pending = g.id; // party_recv_info finishes this when the party exists
+	player.pop.party_join_fallback = false;
+	if (party_create(player, name, 0, 0) != 1) {
+		player.pop.party_join_pending = 0;
+		say("We can't take you right now.");
+	}
+}
+
+bool population_engine_party_invite_reply(map_session_data &player, int32 party_id, int32 flag)
+{
+	// a shell party's invite carries its party's own id (pop_party_fake_id), which no real party has
+	if (party_id == 0 || player.party_invite != party_id || (static_cast<uint32>(party_id) & 0xFF000000u) != 0x78000000u)
+		return false;
+	map_session_data *speaker = map_id2sd(player.party_invite_account);
+	player.party_invite = 0;
+	player.party_invite_account = 0;
+	PopPartyGroup *g = pop_party_find(static_cast<uint32>(party_id) & 0x00FFFFFFu);
+	if (g == nullptr || pop_party_fake_id(g->id) != party_id)
+		return true; // the party broke up meanwhile
+	if (speaker == nullptr || speaker->pop.party_group != g->id)
+		speaker = pop_party_leader_sd(*g);
+	if (flag != 1) {
+		if (speaker != nullptr)
+			pop_party_answer(player, *speaker, "No worries, maybe next time!", player.chatID == 0 || player.chatID != speaker->chatID);
+		return true;
+	}
+	pop_party_take_player(player, *g, speaker);
+	return true;
+}
+
+/// The party made for a player who asked to join a shell party exists: it takes the members in. It shares EXP
+/// evenly (party_exp_share_allowed still holds the members' levels to party_share_level).
+static void pop_party_join_ready(map_session_data &player)
+{
+	PopPartyGroup *g = pop_party_find(player.pop.party_join_pending);
+	player.pop.party_join_pending = 0;
+	player.pop.party_join_fallback = false;
+	party_data *p = party_search(player.status.party_id);
+	if (g == nullptr || p == nullptr)
+		return; // the camp is gone: the player keeps the party
+	map_session_data *leader = pop_party_leader_sd(*g);
+	if (g->party_id != 0 || player.m != g->m) {
+		if (leader != nullptr)
+			pop_companion_whisper(player, *leader, "Sorry, we can't take you now.");
+		return;
+	}
+	if (p->party.exp == 0)
+		party_changeoption(&player, 1, p->party.item);
+	population_party_join(*g, *p, player);
+	if (leader != nullptr)
+		pop_companion_whisper(player, *leader, "Welcome! Stay by the camp and we'll keep you going.");
+}
+
+static int32 pop_shell_fake_party_id(const map_session_data &shell)
+{
+	return static_cast<int32>(0x70000000u | static_cast<uint32>(static_cast<uint16>(shell.m)));
+}
+
 /// Plain shells only, and not one that works here (vendors) or belongs to the arena script.
 static bool pop_companion_is_available(const map_session_data &shell)
 {
 	return battle_config.population_engine_companion_max > 0
 		&& shell.state.active && shell.prev != nullptr && !pc_isdead(const_cast<map_session_data *>(&shell))
-		&& shell.pop.arena_team == 0 && shell.pop.companion_owner == 0
+		&& shell.pop.arena_team == 0 && shell.pop.companion_owner == 0 && shell.pop.party_group == 0
 		&& !shell.state.vending && !shell.state.buyingstore
 		&& static_cast<PopulationBehavior>(shell.pop.behavior_base) != PopulationBehavior::Vendor;
 }
@@ -3882,6 +4944,23 @@ static bool pop_companion_map_is_closed(int16 m)
 		|| mapdata->getMapFlag(MF_PARTYLOCK) || mapdata_flag_gvg(mapdata);
 }
 
+bool population_engine_is_companion(const map_session_data *sd)
+{
+	return sd != nullptr && sd->pop.companion_owner != 0;
+}
+
+bool population_engine_shell_in_player_party(const map_session_data *sd)
+{
+	return population_engine_is_companion(sd) || population_party_joined(sd);
+}
+
+map_session_data *population_engine_companion_owner(const map_session_data *sd)
+{
+	if (!population_engine_is_companion(sd))
+		return nullptr;
+	return map_charid2sd(static_cast<int32>(sd->pop.companion_owner));
+}
+
 bool population_engine_companion_invite(map_session_data &owner, map_session_data &shell)
 {
 	party_data *p = party_search(owner.status.party_id);
@@ -3889,7 +4968,7 @@ bool population_engine_companion_invite(map_session_data &owner, map_session_dat
 		return false;
 	if (!population_engine_is_population_pc(shell.id) || !pop_companion_is_available(shell)) {
 		clif_party_invite_reply(owner, shell.status.name,
-			shell.pop.companion_owner != 0 ? PARTY_REPLY_JOIN_OTHER_PARTY : PARTY_REPLY_JOINMSG_REFUSE);
+			shell.pop.companion_owner != 0 || shell.pop.party_group != 0 ? PARTY_REPLY_JOIN_OTHER_PARTY : PARTY_REPLY_JOINMSG_REFUSE);
 		return false;
 	}
 	if (shell.m != owner.m || pop_companion_map_is_closed(owner.m)) {
@@ -3898,9 +4977,8 @@ bool population_engine_companion_invite(map_session_data &owner, map_session_dat
 	}
 
 	int32 owned = 0;
-	for (const int32 id : g_pop_companions) {
-		const map_session_data *other = map_id2sd(id);
-		if (other != nullptr && other->pop.companion_owner == owner.status.account_id)
+	for (const auto &entry : g_pop_companions) {
+		if (entry.second.owner_char_id == owner.status.char_id)
 			++owned;
 	}
 	if (owned >= battle_config.population_engine_companion_max) {
@@ -3917,18 +4995,17 @@ bool population_engine_companion_invite(map_session_data &owner, map_session_dat
 		clif_standing(shell);
 	}
 
-	if (!party_companion_add(*p, shell)) {
+	if (!party_companion_add(*p, shell, true)) {
 		clif_party_invite_reply(owner, shell.status.name, PARTY_REPLY_FULL);
 		return false;
 	}
 
-	shell.pop.companion_owner = owner.status.account_id;
+	g_pop_companions[shell.id] = PopCompanion{ owner.status.char_id, p->party.party_id, (shell.pop.flags & PSF::Mortal) != 0, 0 };
+	shell.pop.companion_owner = owner.status.char_id;
 	shell.pop.companion_next_scan = 0;
 	shell.pop.behavior = static_cast<uint8_t>(PopulationBehavior::Combat);
-	shell.pop.companion_mortal = (shell.pop.flags & PSF::Mortal) != 0;
-	shell.pop.flags &= ~PSF::Mortal; // a mortal shell's respawn takes it back to its spawn point
+	shell.pop.flags |= PSF::Mortal; // dies like a player; population_engine_on_shell_death keeps it down
 	population_shell_target_change(&shell, 0);
-	g_pop_companions.push_back(shell.id);
 
 	clif_party_invite_reply(owner, shell.status.name, PARTY_REPLY_ACCEPTED);
 	clif_hpmeter_single(owner, shell.id, shell.battle_status.hp, shell.battle_status.max_hp);
@@ -3936,90 +5013,209 @@ bool population_engine_companion_invite(map_session_data &owner, map_session_dat
 	return true;
 }
 
-void population_engine_companion_released(map_session_data &shell)
+void population_engine_companion_dismiss(map_session_data &shell, bool expelled, const char *whisper)
 {
-	g_pop_companions.erase(std::remove(g_pop_companions.begin(), g_pop_companions.end(), shell.id), g_pop_companions.end());
+	const auto it = g_pop_companions.find(shell.id);
+	if (it == g_pop_companions.end() && shell.pop.companion_owner == 0) {
+		population_party_member_leaves(shell, expelled); // a shell party's member: back to its party's own id
+		return;
+	}
+	PopCompanion c = it != g_pop_companions.end() ? it->second
+		: PopCompanion{ shell.pop.companion_owner, shell.status.party_id, true, 0 };
+	if (it != g_pop_companions.end())
+		g_pop_companions.erase(it);
+
+	map_session_data *owner = map_charid2sd(static_cast<int32>(c.owner_char_id));
+	if (whisper != nullptr && owner != nullptr)
+		pop_companion_whisper(*owner, shell, whisper);
+
+	party_companion_clear_slot(shell, c.party_id, expelled ? PARTY_MEMBER_WITHDRAW_EXPEL : PARTY_MEMBER_WITHDRAW_LEAVE);
+
+	// back to a plain shell where it stands: the demand spawn lets it go once the map empties
 	shell.pop.companion_owner = 0;
-	if (shell.pop.companion_mortal)
-		shell.pop.flags |= PSF::Mortal;
-	shell.pop.companion_mortal = false;
-	shell.status.party_id = static_cast<int32>(0x70000000u | static_cast<uint32>(static_cast<uint16>(shell.m)));
+	shell.status.party_id = pop_shell_fake_party_id(shell);
+	if (!c.was_mortal)
+		shell.pop.flags &= ~PSF::Mortal;
 	shell.pop.behavior = shell.pop.behavior_base;
-	// a plain shell where it stands: the demand spawn lets it go once the map empties
 	shell.pop.spawn_map_id = shell.m;
 	shell.pop.spawn_x = shell.x;
 	shell.pop.spawn_y = shell.y;
 	population_shell_target_change(&shell, 0);
-	if (shell.prev != nullptr && !pc_isdead(&shell)
-		&& static_cast<PopulationBehavior>(shell.pop.behavior_base) == PopulationBehavior::Sit) {
+
+	if (shell.prev == nullptr || map_id2bl(shell.id) != &shell)
+		return; // off the map or being released
+	if (pc_isdead(&shell)) {
+		if (c.was_mortal)
+			population_engine_on_shell_death(&shell); // what a plain shell's death does
+		else
+			status_revive(&shell, 100, 100);
+	} else if (static_cast<PopulationBehavior>(shell.pop.behavior_base) == PopulationBehavior::Sit) {
 		pc_setsit(&shell);
 		clif_sitting(shell);
 	}
+	clif_name_area(&shell);
+}
+
+/// The ids of the companions `pred` picks, so the caller can dismiss them while the map changes.
+template <typename Pred>
+static std::vector<int32> pop_companions_where(Pred pred)
+{
+	std::vector<int32> ids;
+	for (const auto &entry : g_pop_companions) {
+		if (pred(entry.second))
+			ids.push_back(entry.first);
+	}
+	return ids;
 }
 
 void population_engine_companions_of_owner_leave(map_session_data &owner)
 {
 	owner.pop.companion_pending = 0;
-	const std::vector<int32> ids = g_pop_companions; // party_companion_remove edits the list
-	for (const int32 id : ids) {
-		map_session_data *shell = map_id2sd(id);
-		if (shell != nullptr && shell->pop.companion_owner == owner.status.account_id)
-			party_companion_remove(*shell, PARTY_MEMBER_WITHDRAW_LEAVE);
+	owner.pop.party_join_pending = 0;
+	const uint32 char_id = owner.status.char_id;
+	population_party_unjoin_where(char_id, 0);
+	for (const int32 id : pop_companions_where([char_id](const PopCompanion &c) { return c.owner_char_id == char_id; })) {
+		if (map_session_data *shell = map_id2sd(id); shell != nullptr)
+			population_engine_companion_dismiss(*shell, false, nullptr);
+		else
+			g_pop_companions.erase(id);
 	}
+}
+
+void population_engine_companions_of_party_leave(int party_id)
+{
+	population_party_unjoin_where(0, party_id);
+	for (const int32 id : pop_companions_where([party_id](const PopCompanion &c) { return c.party_id == party_id; })) {
+		if (map_session_data *shell = map_id2sd(id); shell != nullptr)
+			population_engine_companion_dismiss(*shell, true, nullptr);
+		else
+			g_pop_companions.erase(id);
+	}
+}
+
+void population_engine_companions_reattach(party_data &p)
+{
+	const int32 party_id = p.party.party_id;
+	bool any = population_party_reattach(p); // a shell party the player joined: its members come first
+	for (const int32 id : pop_companions_where([party_id](const PopCompanion &c) { return c.party_id == party_id; })) {
+		map_session_data *shell = map_id2sd(id);
+		if (shell == nullptr) {
+			g_pop_companions.erase(id);
+		} else if (party_companion_add(p, *shell, false)) {
+			any = true;
+		} else { // the char-server's members filled the party: they come first
+			population_engine_companion_dismiss(*shell, false, "Your party is full now, so I'll head off.");
+		}
+	}
+	if (any)
+		clif_party_info(p);
 }
 
 void population_engine_companion_party_ready(map_session_data &owner)
 {
+	if (owner.pop.party_join_pending != 0) {
+		pop_party_join_ready(owner);
+		return;
+	}
 	const int32 id = owner.pop.companion_pending;
 	owner.pop.companion_pending = 0;
 	map_session_data *shell = map_id2sd(id);
-	if (shell != nullptr && population_engine_is_population_pc(shell->id))
-		party_invite(owner, shell);
+	if (shell == nullptr || !population_engine_is_population_pc(shell->id))
+		return;
+	// a party made for a companion shares EXP evenly: with Each Take, its kills would give the player nothing
+	if (party_data *p = party_search(owner.status.party_id); p != nullptr && p->party.exp == 0)
+		party_changeoption(&owner, 1, p->party.item);
+	party_invite(owner, shell);
 }
 
-void population_engine_companion_party_failed(map_session_data &owner)
+bool population_engine_companion_party_failed(map_session_data &owner)
 {
+	if (owner.pop.party_join_pending != 0) {
+		const PopPartyGroup *g = pop_party_find(owner.pop.party_join_pending);
+		// the party named for the leader is someone else's already (a player who joined them before): the player's own
+		const std::string own = pop_manners::camp_party_name(owner.status.name);
+		if (g != nullptr && !owner.pop.party_join_fallback && !own.empty()) {
+			owner.pop.party_join_fallback = true;
+			char name[NAME_LENGTH];
+			safestrncpy(name, own.c_str(), sizeof(name));
+			if (party_create(owner, name, 0, 0) == 1)
+				return true;
+		}
+		owner.pop.party_join_pending = 0;
+		owner.pop.party_join_fallback = false;
+		if (map_session_data *leader = g != nullptr ? pop_party_leader_sd(*g) : nullptr)
+			pop_companion_whisper(owner, *leader, "We couldn't make a party for you. Try /organize, then ask us again.");
+		return false;
+	}
 	map_session_data *shell = map_id2sd(owner.pop.companion_pending);
 	owner.pop.companion_pending = 0;
 	if (shell != nullptr && population_engine_is_population_pc(shell->id))
 		pop_companion_whisper(owner, *shell, "We couldn't make a party. Try /organize, then invite me.");
+	return false;
 }
 
-map_session_data *population_engine_companion_owner(const map_session_data *sd)
+/// A companion died (pc_dead): it stays down, as a player would, instead of the plain shell's respawn.
+static bool pop_companion_on_death(map_session_data &shell)
 {
-	if (sd == nullptr || sd->pop.companion_owner == 0)
-		return nullptr;
-	return map_id2sd(sd->pop.companion_owner);
+	const auto it = g_pop_companions.find(shell.id);
+	if (it == g_pop_companions.end())
+		return false;
+	it->second.died_at = gettick();
+	return true;
 }
 
-/// pc_setpos leaves the unit off the map until the client answers, and a shell has no client: this does what spawning
-/// and LoadEndAck do.
+/// Puts a shell that is off the map onto (m, x, y). pc_setpos takes a unit off the map until its client answers, and
+/// a shell has no client: this does what spawning and LoadEndAck do.
+static bool pop_shell_enter_map(map_session_data &shell, int16 m, int16 x, int16 y)
+{
+	struct map_data *mapdata = map_getmapdata(m);
+	if (mapdata == nullptr)
+		return false;
+	shell.m = m;
+	shell.mapindex = mapdata->index;
+	shell.x = shell.ud.to_x = x;
+	shell.y = shell.ud.to_y = y;
+	if (map_addblock(&shell) != 0)
+		return false;
+	shell.state.debug_remove_map = 0; // as LoadEndAck: the next unit_remove_map counts it off this map's users
+	if (mapdata->users++ == 0 && battle_config.dynamic_mobs)
+		map_spawnmobs(m);
+	if (!pc_isinvisible(&shell))
+		mapdata->users_pvp++;
+	clif_spawn(&shell);
+	return true;
+}
+
+/// Moves a companion next to its owner. If the owner's map will not take it, it goes back where it was; if that fails
+/// too it is off the map, and the stale sweep releases it (population_engine_shell_release dismisses it).
 static void pop_companion_warp_to_owner(map_session_data &shell, const map_session_data &owner)
 {
 	int16 x = owner.x, y = owner.y;
 	map_search_freecell(nullptr, owner.m, &x, &y, 2, 2, 1);
 
-	const bool map_changed = shell.m != owner.m;
+	const int16 old_m = shell.m, old_x = shell.x, old_y = shell.y;
 	population_shell_target_change(&shell, 0);
 	unit_remove_map_pc(&shell, CLR_TELEPORT);
-	shell.m = owner.m;
-	shell.mapindex = owner.mapindex;
-	shell.x = shell.ud.to_x = x;
-	shell.y = shell.ud.to_y = y;
-	if (map_addblock(&shell) != 0)
-		return; // the stale sweep cannot see this; the maintenance below tries again once prev is set
-	struct map_data *mapdata = map_getmapdata(shell.m);
-	if (mapdata->users++ == 0 && battle_config.dynamic_mobs)
-		map_spawnmobs(shell.m);
-	if (!pc_isinvisible(&shell))
-		mapdata->users_pvp++;
-	clif_spawn(&shell);
+	if (!pop_shell_enter_map(shell, owner.m, x, y)) {
+		pop_shell_enter_map(shell, old_m, old_x, old_y);
+		return;
+	}
 	shell.pop.spawn_map_id = shell.m;
 	shell.pop.spawn_x = shell.x;
 	shell.pop.spawn_y = shell.y;
 	shell.pop.last_move = gettick();
-	if (map_changed)
+	if (shell.m != old_m)
 		party_companion_moved(shell);
+}
+
+/// Nobody revived it: it gets up next to its owner, like a player back from their save point.
+static void pop_companion_revive_at_owner(map_session_data &shell, const map_session_data &owner, PopCompanion &c)
+{
+	c.died_at = 0;
+	status_revive(&shell, 100, 100);
+	shell.ud.canmove_tick = 0;
+	shell.ud.canact_tick = 0;
+	pop_companion_warp_to_owner(shell, owner);
 }
 
 /// The part of a companion's life the proximity tick cannot do: it only runs for shells near a player.
@@ -4028,25 +5224,51 @@ static void pop_companions_maintain()
 	if (g_pop_companions.empty())
 		return;
 	const t_tick now = gettick();
-	const std::vector<int32> ids = g_pop_companions; // party_companion_remove edits the list
-	for (const int32 id : ids) {
+	for (const int32 id : pop_companions_where([](const PopCompanion &) { return true; })) {
+		const auto it = g_pop_companions.find(id);
+		if (it == g_pop_companions.end())
+			continue; // dismissed above
 		map_session_data *shell = map_id2sd(id);
-		if (shell == nullptr)
+		if (shell == nullptr || !population_engine_is_population_pc(id)) {
+			g_pop_companions.erase(it); // released by a path that did not dismiss it
 			continue;
-		map_session_data *owner = population_engine_companion_owner(shell);
-		if (owner == nullptr) {
-			party_companion_remove(*shell, PARTY_MEMBER_WITHDRAW_LEAVE);
+		}
+		PopCompanion &c = it->second;
+
+		// the record must still match the world: owner online and in the party, the slot still there
+		map_session_data *owner = map_charid2sd(static_cast<int32>(c.owner_char_id));
+		party_data *p = party_search(c.party_id);
+		int32 slot = MAX_PARTY;
+		if (p != nullptr)
+			ARR_FIND(0, MAX_PARTY, slot, p->data[slot].sd == shell);
+		if (owner == nullptr || owner->status.party_id != c.party_id || slot == MAX_PARTY
+			|| shell->status.party_id != c.party_id) {
+			population_engine_companion_dismiss(*shell, false, nullptr);
 			continue;
 		}
 		if (owner->prev == nullptr || owner->state.warping || shell->prev == nullptr)
 			continue; // on their way
-		if (owner->m != shell->m) {
-			if (pop_companion_map_is_closed(owner->m)) {
-				pop_companion_whisper(*owner, *shell, "I can't follow you in there. Invite me again when you're back!");
-				party_companion_remove(*shell, PARTY_MEMBER_WITHDRAW_LEAVE);
-			} else {
-				pop_companion_warp_to_owner(*shell, *owner);
+
+		if (pc_isdead(shell)) {
+			if (c.died_at == 0)
+				c.died_at = now;
+			if (owner->m == shell->m && pc_isdead(owner))
+				continue; // both down: it waits with its owner
+			if (owner->m != shell->m || DIFF_TICK(now, c.died_at) >= battle_config.population_engine_companion_revive_ms) {
+				if (pop_companion_map_is_closed(owner->m))
+					population_engine_companion_dismiss(*shell, false, "I can't follow you in there. Invite me again when you're back!");
+				else
+					pop_companion_revive_at_owner(*shell, *owner, c);
 			}
+			continue;
+		}
+		c.died_at = 0; // revived by a skill or an item
+
+		if (owner->m != shell->m) {
+			if (pop_companion_map_is_closed(owner->m))
+				population_engine_companion_dismiss(*shell, false, "I can't follow you in there. Invite me again when you're back!");
+			else
+				pop_companion_warp_to_owner(*shell, *owner);
 			continue;
 		}
 		const int dist = distance_bl(shell, owner);
@@ -4079,8 +5301,12 @@ static bool pop_whisper_has_word(const char *message, std::initializer_list<cons
 /// A whispered "party": joins the player's party, making one for them when they have none.
 static void pop_companion_on_whispered_request(map_session_data &from, map_session_data &bot)
 {
-	if (bot.pop.companion_owner == from.status.account_id) {
+	if (bot.pop.companion_owner == from.status.char_id) {
 		pop_companion_whisper(from, bot, "I'm already with you.");
+		return;
+	}
+	if (bot.pop.party_group != 0) { // a shell party's member: the player asks to join the party
+		pop_party_ask_to_join(from, bot, true);
 		return;
 	}
 	if (!pop_companion_is_available(bot)) {
@@ -4121,9 +5347,8 @@ void population_engine_on_whisper_to_population_pc(map_session_data* from_sd, ma
 
 	// nostalRE: the shell only ever joins the player's party, on this map server. It never leads one: a fake char ID
 	// has no row for the char-server to save. Upstream's create-a-party-and-invite-back case is gone.
-	if (bot_sd->pop.companion_owner == from_sd->status.account_id && pop_whisper_has_word(message, { "leave", "bye", "dismiss" })) {
-		pop_companion_whisper(*from_sd, *bot_sd, "See you around!");
-		party_companion_remove(*bot_sd, PARTY_MEMBER_WITHDRAW_LEAVE);
+	if (bot_sd->pop.companion_owner == from_sd->status.char_id && pop_whisper_has_word(message, { "leave", "bye", "dismiss" })) {
+		population_engine_companion_dismiss(*bot_sd, false, "See you around!");
 		return;
 	}
 	if (pop_whisper_has_word(message, { "party", "pt", "join", "invite" })) {
@@ -4504,8 +5729,9 @@ bool population_engine_arena_is_ally(const map_session_data *a, const map_sessio
 {
     if (!a || !b || a == b)
         return false;
-    // nostalRE: a companion looks after its party like an ally shell looks after the arena player
-    if (a->pop.companion_owner != 0 && a->status.party_id == b->status.party_id)
+    // nostalRE: a companion looks after its party like an ally shell looks after the arena player, and so does a
+    // shell party's member after the player who joined it (until then its party id is its party's own)
+    if ((a->pop.companion_owner != 0 || a->pop.party_group != 0) && a->status.party_id == b->status.party_id)
         return true;
     return population_engine_arena_relation(
         reinterpret_cast<const block_list*>(a),
