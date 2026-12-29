@@ -57,6 +57,7 @@
 #include "population_engine/core/population_manners.hpp"
 #include "population_engine/core/population_levels.hpp"
 #include "population_engine/core/population_companion.hpp"
+#include "population_engine/core/population_prices.hpp"
 
 // Unity-build: all submodule translation units compiled via the factory.
 #include "population_engine/population_engine_factory.cpp"
@@ -3771,8 +3772,8 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 					? vs.price_override
 					: static_cast<uint32>(id->value_buy > 0 ? id->value_buy : 100);
 				// nostalRE: the app's shop prices setting
-				const uint64 scaled = static_cast<uint64>(base_price) * battle_config.population_engine_vendor_price_pct / 100;
-				const uint32 price = static_cast<uint32>(std::max<uint64>(1, std::min<uint64>(scaled, static_cast<uint64>(battle_config.vending_max_value))));
+				const uint32 price = pop_prices::shop_price(base_price, battle_config.population_engine_vendor_price_pct,
+					id->value_sell, static_cast<uint32>(battle_config.vending_max_value));
 				*(uint16*)(vend_data + vend_count * 8 + 0) = static_cast<uint16>(cart_idx + 2);
 				*(uint16*)(vend_data + vend_count * 8 + 2) = static_cast<uint16>(slot_amount);
 				*(uint32*)(vend_data + vend_count * 8 + 4) = price;

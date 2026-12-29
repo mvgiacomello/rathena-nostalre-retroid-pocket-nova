@@ -56,6 +56,7 @@ Body:
       field_drops: 4
       potions: 1
       ammo_shop: 1
+      catalysts: 2
     Script: |
       setcart;
 
@@ -70,9 +71,11 @@ Body:
     Flags:
       - mortal
     TownBehavior: vendor
-    VendorKeys:                     # nostalRE: a smith sells dungeon finds or forged gear
+    VendorKeys:                     # nostalRE: a smith sells dungeon finds, what a forge needs, or gear
       dungeon_drops: 3
+      materials: 2
       equip_shop: 1
+      slotted_gear: 1
     Script: |
       setcart;
 
@@ -91,5 +94,6 @@ Body:
     VendorKeys:
       potions: 1
       buff_shop: 1
+      catalysts: 1
     Script: |
       setcart;
