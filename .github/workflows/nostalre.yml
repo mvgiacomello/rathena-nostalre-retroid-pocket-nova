@@ -1,0 +1,41 @@
+# nostalRE's own check, the only one that runs in this fork: rAthena's workflows beside it build for MySQL and many
+# compilers, and are switched off here (their `if`). The launcher's CI tests more: a client logging in to these servers.
+name: nostalRE servers
+
+on:
+  push:
+    branches: [nova]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nostalre-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  servers:
+    name: Build and load (${{ matrix.era }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        era: [renewal, classic]
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
+      CCACHE_MAXSIZE: 400M
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ccache ninja-build sqlite3 zlib1g-dev
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/ccache
+          key: ccache-${{ matrix.era }}-${{ hashFiles('src/**', '3rdparty/**', 'CMakeLists.txt') }}
+          restore-keys: ccache-${{ matrix.era }}-
+      - run: tools/ci/nostalre.sh ${{ matrix.era }}
