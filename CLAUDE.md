@@ -11,10 +11,12 @@ submodule of its launcher. `NOSTALRE.md` lists what differs from rAthena: keep i
 | `npc/custom/`, `npc/scripts_custom.conf` | Helper NPCs and which are on |
 | `src/test/` | Unit tests of rules that need no running server |
 | `tools/ci/nostalre.sh` | Build and check one era, as CI does |
+| `tools/ci/maps.py` | Can a player get to the NPCs and warps of an era? Needs no game data |
 | `tools/ci/live.sh`, `tools/ci/live/` | Play on that build: a client with no game, and what the servers made of it |
 
 - **Two builds from one source,** Renewal and Classic (`PRERE`). Both must load every script and table without an error or a
-  warning. Renewal-only things go behind `#ifdef RENEWAL` or under `npc/re/` and `db/re/`.
+  warning. Give each its own library folder (`NOSTALRE.md`, "Two eras"). Renewal-only things go behind `#ifdef RENEWAL` or
+  under `npc/re/` and `db/re/`.
 - SQL must run on SQLite. A change in `sql-files/` must also reach saves that already exist.
 - The launcher's app writes `conf/import/`, `db/import/` and `npc/nostalre_off.conf` on the device. Leave them empty here.
 - The packet version is the client's, 20250716. Changing a packet or data that the client has a table of means running the

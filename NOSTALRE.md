@@ -126,7 +126,7 @@ files we do not use. Our changes carry a `nostalRE` comment:
   damage dealer of the player's level, making a party for a player without one: the script
   commands `companion_recruit(<role>)`, `companion_count()` and `companion_dismiss()`
   (`src/custom/script.inc`).
-- `population_engine_max_count` 300.
+- `population_engine_max_count` 500.
 - `population_engine_map_levels` (on): autosummoned shells take their level from
   the mean level of their map's permanent monsters, with a floor by class (a
   Knight is at least 55, as players change job late; `core/population_levels.hpp`,
@@ -149,7 +149,7 @@ files we do not use. Our changes carry a `nostalRE` comment:
   Bifrost fields, Kiel, Abyss Lake, Bio Lab, Odin, Juperos, Nidhoggur, Thor,
   Rachel Sanctuary, the Abbey and Dicastes dungeons (`combat_pve`).
   Either way it still counts as its spawn-table job. Stats are fitted to what the
-  level has in `db/re/statpoint.yml`, gear to what it can wear; a shell below its
+  level has in its era's `statpoint.yml`, gear to what it can wear; a shell below its
   whole weapon pool gets the plainest weapon of that kind its job can wear.
   Off, and arena and `@populate` shells either way: the profile's range or 99/70.
   `@populate levels` lists the shells on your map.
@@ -263,12 +263,60 @@ files we do not use. Our changes carry a `nostalRE` comment:
   (armour with a card slot). Whatever the price setting, a shop asks at least 125% of what
   an NPC pays (`core/population_prices.hpp`): at half price, stock was free zeny.
 - Classic: AI players past 99 stay a second class (there are no third ones), and Renewal's
-  items in the shared gear pools are passed over without a warning.
+  items in the shared gear pools are passed over without a warning. Its maps draw players a
+  quarter above their monsters (`pop_levels::hunter_level`), not of the monsters' level, as
+  Renewal's EXP does; a camp party's levels there are its map's `ClassicLevels`, not `Levels`.
+
+## Two eras
+
+Renewal and Classic (pre-renewal) are two builds of this source, chosen by one flag:
+
+| | Renewal | Classic |
+| --- | --- | --- |
+| Compiler flag | none | `-DCMAKE_CXX_FLAGS=-DPRERE` |
+| Tables, NPCs | `db/re`, `npc/re` | `db/pre-re`, `npc/pre-re` |
+| New characters start at | `start_point`: `iz_int`, the ship | `start_point_pre`: `new_1-1`, the Training Grounds |
+
+- **All three servers** are built for the era: the char-server picks the start point and the races (no Doram in Classic),
+  and the login-server goes along so nobody mixes sets.
+- **`-DPACKETVER=20250716` for both.** It is the client's, and has nothing to do with the era.
+- **A build folder for each, libraries included**: give `CMAKE_ARCHIVE_OUTPUT_DIRECTORY` and
+  `CMAKE_LIBRARY_OUTPUT_DIRECTORY`. Without them rAthena puts its static libraries in this checkout's `lib/`, and the
+  era built last ends up in the other's servers: they start, and read half of each era's tables.
+- **One schema** (`sql-files/`), a database for each era. The characters of one mean nothing in the other: other jobs,
+  items and skills.
+- `conf/` and `db/import/` are read by both. A table entry only one era has goes in a file whose import says
+  `Mode: Renewal` or `Mode: Prerenewal`, or under `db/re` or `db/pre-re`.
+
+`tools/ci/nostalre.sh <era>` builds one and fails if a server prints an error or a warning, or reads the other era's
+tables. The Population Engine is on in it: as shipped it is off, and then nothing reads its tables.
+
+### Classic's maps are Renewal's
+
+The game data has one map per name, and in a current client that is the Renewal one: Prontera with its church and fields
+05 and 08, Izlude, Alberta and Morocc differ from the towns Classic had. What the server calls ground must be what the client draws,
+so Classic uses Renewal's:
+
+- **Cells**: `db/pre-re/map_cache.dat` has the entries of `db/re/map_cache.dat`, but for `gefenia04`, `rag_fes` and
+  `ygg_fruit`, whose cells there come from a newer client than kRO's of 2025-07-16; rAthena's match that one.
+  After a change to Renewal's cache, make the same one here.
+- **NPCs and warps**: Izlude's and Alberta's warps are Renewal's files, loaded by `npc/pre-re/scripts_*.conf`. Classic's
+  own NPCs there were moved to ground one can reach, mostly where Renewal has them. The official who sends
+  players to Izlude's copies stays away: Classic has nothing in them.
+- **The data folder must hold the plain client data** (`data.grf` and its updates), with nothing over its maps. The
+  pre-renewal towns that ROenglishRE offers (`prontera`, `prt_church`, `prt_in`, `prt_fild05`, `prt_fild08`, `izlude`,
+  `alberta`, `morocc`: `.gat`, `.gnd`, `.rsw`) must not be there: players would walk into walls they cannot see, and NPCs
+  would stand in houses and water. To play on them takes a third set: their cells in `db/import/map_cache.dat`, and
+  rAthena's own `npc/pre-re` positions back.
+
+`tools/ci/maps.py <era>` checks this without game data, from the caches: a new character starts on ground, warps end on
+ground, one can walk to every shop and to everybody in Izlude's houses, and Classic has Renewal's cells.
 
 ## Building the Android servers
 
-The app's servers are built for Renewal at packet version 20250716, with the
-Android NDK (r30, `30.0.16248370`), CMake and Ninja:
+The app's servers are built at packet version 20250716, with the
+Android NDK (r30, `30.0.16248370`), CMake and Ninja. This is Renewal; for Classic use another
+build folder and add `-DCMAKE_CXX_FLAGS=-DPRERE`:
 
 ```sh
 NDK="$ANDROID_NDK_HOME"
@@ -280,7 +328,9 @@ cmake -S . -B build-android -G Ninja \
   -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
   -DHAVE_TLS_EXITCODE=0 -DHAVE_MONOTONIC_CLOCK_EXITCODE=0 \
   -DRT_LIBRARY="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/26/libc.so" \
-  -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$PWD/build-android/bin"
+  -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$PWD/build-android/bin" \
+  -DCMAKE_ARCHIVE_OUTPUT_DIRECTORY="$PWD/build-android/lib" \
+  -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$PWD/build-android/lib"
 ninja -C build-android login-server char-server map-server
 for exe in login-server char-server map-server; do
   "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" "build-android/bin/$exe"
@@ -288,7 +338,7 @@ done
 ```
 
 The app ships them renamed as `libloginserver.so`, `libcharserver.so` and
-`libmapserver.so`.
+`libmapserver.so`, and Classic's as `libloginserverclassic.so` and so on.
 
 Server data and database, as packed into the app:
 
