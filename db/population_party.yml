@@ -84,6 +84,8 @@
 #                    of it 15 levels wide at most, so its members share EXP. (Default: from 8
 #                    below the map's monster level to 7 above: Renewal gives more EXP for a
 #                    monster above you, so players hunt monsters above them)
+#     ClassicLevels: The same for a Classic (pre-renewal) server, whose monsters have other levels and which
+#                    does not read Levels. (Default: around the players its monsters draw)
 #     Chance:        { duty: percent } -- instead of the slots' Chance on this map, for maps
 #                    where every party had songs or no party had a Professor.
 #
@@ -220,11 +222,13 @@ Body:
   - Map: gef_fild10
     Parties: { camp_orc: 2 }
     Levels: [35, 52]
+    ClassicLevels: [30, 50]
 
   # Orc Dungeon 1 (Orc Zombies, Orc Skeletons): where the first second classes show up.
   - Map: orcsdun01
     Parties: { camp_orc: 1 }
     Levels: [40, 60]
+    ClassicLevels: [30, 50]
 
   # Veins Field 03 (Magmarings): the party map, songs and SP more often than not. Players
   # level here from 95.
@@ -232,6 +236,7 @@ Body:
     Parties: { camp_leveling: 2 }
     Chance: { performer: 70, battery: 50 }
     Levels: [95, 110]
+    ClassicLevels: [55, 75]  # Magmarings are 40 there; from 55 on there are Bards
 
   # Geffen Field 06 (Petites): from 78 to 93.
   - Map: gef_fild06

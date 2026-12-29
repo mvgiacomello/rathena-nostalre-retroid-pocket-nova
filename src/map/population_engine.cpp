@@ -290,7 +290,7 @@ static std::string population_shell_personality_name(const map_session_data* sd)
 // holds low bots and Glast Heim high ones. Switch: population_engine_map_levels.
 // Arena and @populate shells keep the profile's range (or 99/70).
 
-/// Level of a map's monsters: mean of its permanent spawns, weighted by count, without
+/// Level of the players a map's monsters draw (pop_levels::hunter_level; Renewal: the monsters' own): mean of its permanent spawns, weighted by count, without
 /// bosses, MVPs and things that cannot attack (plants, eggs), which say little about who
 /// hunts there. 0 = no such spawns.
 ///
@@ -316,10 +316,16 @@ static int32_t population_map_mob_level(int16_t map_id)
 		level_sum += static_cast<uint64_t>(spawn->level > 0 ? spawn->level : mob->lv) * spawn->num;
 		count += spawn->num;
 	}
-	const int32_t level = count > 0 ? static_cast<int32_t>((level_sum + count / 2) / count) : 0;
+#ifdef RENEWAL
+	static constexpr bool renewal = true;
+#else
+	static constexpr bool renewal = false;
+#endif
+	const int32_t monster_level = count > 0 ? static_cast<int32_t>((level_sum + count / 2) / count) : 0;
+	const int32_t level = pop_levels::hunter_level(monster_level, renewal);
 	cache[map_id] = level;
 	if (mapdata != nullptr)
-		ShowInfo("Population engine: map '%s' has monster level %d (%" PRIu64 " monsters).\n", mapdata->name, level, count);
+		ShowInfo("Population engine: map '%s' has monster level %d (%" PRIu64 " monsters).\n", mapdata->name, monster_level, count);
 	return level;
 }
 
@@ -637,7 +643,7 @@ static uint16_t population_scale_stat(uint16_t rolled, int32_t level, const Popu
 }
 
 /// Shrink the six stats evenly until they cost no more than a character of this level has
-/// (db/re/statpoint.yml). The profile ranges alone do not guarantee it: they run to 2-3 times
+/// (the era's statpoint.yml). The profile ranges alone do not guarantee it: they run to 2-3 times
 /// that, which makes low bots far stronger than a player of their level.
 static void population_fit_stats_to_level(mmo_charstatus& status, int32_t level)
 {

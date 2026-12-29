@@ -245,7 +245,12 @@ uint64 PopulationPartyDatabase::parseBodyNode(const ryml::NodeRef& node)
 				m->camps.emplace_back(static_cast<int16_t>(x), static_cast<int16_t>(y));
 			}
 		}
-		if (this->readRange(node, "Levels", m->level_lo, m->level_hi)) {
+#ifdef RENEWAL
+		const char* const levels_key = "Levels";
+#else // the same map has monsters of other levels
+		const char* const levels_key = "ClassicLevels";
+#endif
+		if (this->readRange(node, levels_key, m->level_lo, m->level_hi)) {
 			m->level_lo = std::clamp(m->level_lo, 1, 999);
 			m->level_hi = std::clamp(m->level_hi, m->level_lo, 999);
 		}

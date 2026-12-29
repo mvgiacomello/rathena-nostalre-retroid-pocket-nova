@@ -4,6 +4,7 @@
 // - the base levels a class can have (class_levels): a second class from 55, as players change job late;
 // - the levels a map's shell parties are (party_default): below the map's monsters, since Renewal gives
 //   more EXP for monsters above you;
+// - the players a map's monsters draw (hunter_level): in Classic, players above them;
 // - a party's members within a few levels of each other (party_window), so they share EXP.
 #pragma once
 
@@ -49,6 +50,14 @@ inline int32_t stat_cost(int32_t stat)
 	for (int32_t value = 1; value < stat; value++)
 		cost += value < 100 ? 2 + (value - 1) / 10 : 16 + 4 * ((value - 100) / 5);
 	return cost;
+}
+
+/// The level of the players who hunt monsters of `monster_level`. Renewal's EXP keeps players at the monsters' own
+/// level. Classic has no such rule and lower monsters for the same place (Glast Heim's are 50 to 60, hunted by
+/// second classes), so players there are about a quarter above them, up to 99.
+inline int32_t hunter_level(int32_t monster_level, bool renewal)
+{
+	return renewal ? monster_level : std::min(99, monster_level + monster_level / 4);
 }
 
 /// The levels a map's shell parties are when its entry names none: from 8 below its monsters to 7 above,

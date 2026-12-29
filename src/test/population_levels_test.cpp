@@ -23,6 +23,15 @@ static void test_class_levels()
 	CHECK(class_levels(Tier::Novice).hi == 15);
 }
 
+static void test_hunter_level()
+{
+	CHECK(hunter_level(108, true) == 108);
+	CHECK(hunter_level(3, false) == 3); // Porings
+	CHECK(hunter_level(56, false) == 70); // Glast Heim's castle: second classes
+	CHECK(hunter_level(107, false) == 99);
+	CHECK(hunter_level(0, false) == 0); // no monsters stays none
+}
+
 static void test_party_default()
 {
 	// Spores (18): from 10 to 25, below the monsters as much as above
@@ -73,6 +82,7 @@ int main()
 	test_class_levels();
 	test_third_class_level();
 	test_stat_cost();
+	test_hunter_level();
 	test_party_default();
 	test_party_window();
 	test_member_level();
