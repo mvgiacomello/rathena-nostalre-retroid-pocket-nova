@@ -27,13 +27,8 @@ class Alone(unittest.TestCase):
         client.warp("e_tower", 81, 102)
         stone = client.ask("npc", "Tower Protection Stone")[0]
         for choice in (1, 2):
-            client.click(stone)
-            time.sleep(1)  # the first click makes the party
-            client.next(stone)
-            time.sleep(0.3)
-            client.choose(stone, choice)
-            time.sleep(1.5)
-            client.end_dialog(stone)
+            client.talk(stone, choice)  # the first click makes the party
+            time.sleep(1)
         return client.until(lambda w: "#" in w[0], "where")[0]
 
     def test_a_player_in_no_party_gets_one_and_enters(self):
@@ -41,9 +36,7 @@ class Alone(unittest.TestCase):
         client.ask("level", 7, 99, "skills")
         client.warp("prontera", 153, 190)
         master = client.ask("npc", "Job Master")[0]
-        client.click(master)  # an NPC like any other makes none
-        time.sleep(1)
-        client.end_dialog(master)
+        client.talk(master)  # an NPC like any other makes none
         self.assertEqual(client.ask("party")[0], 0)
         self.enter_the_tower(client)
         self.assertEqual(client.ask("partyname"), ["Solo Party", 1])

@@ -10,7 +10,6 @@
 //= Random hunting missions.
 //= Rewards are based on quest difficulty.
 //= 
-//= NOTE: Requires SQL mob database.
 //===== Additional Comments: =================================
 //= 1.0 Initial script.
 //= 1.1 Small improvements and fixes.
@@ -21,6 +20,8 @@
 //= 1.3b Function updates.
 //= 1.4 Check for deleted characters, thanks to AnnieRuru.
 //=     Syntax updates and style cleaning.
+//= nostalRE: picks monsters from the loaded mob database, as
+//=     the SQL one is not there. Works in both eras.
 //============================================================
 
 prontera,152,187,6	script	Hunting Missions	4_F_EDEN_MASTER,{
@@ -74,7 +75,13 @@ function Chk;
 			close;
 		}
 		mes "You must hunt:";
-		query_sql("SELECT ID FROM `" + .mob_db$ + "` WHERE left(name_aegis, 4) != 'meta' AND left(name_aegis, 2) != 'E_' AND base_exp > 0 AND job_exp > 0 AND (class != 'boss' OR class is null) AND (drop3_item like '%_card' OR drop4_item like '%_card' OR drop5_item like '%_card' OR drop6_item like '%_card' OR drop7_item like '%_card' OR drop8_item like '%_card' OR drop9_item like '%_card' OR drop10_item like '%_card') AND ID < 2000 AND instr('"+.Blacklist$+"',ID) = 0 ORDER BY rand() LIMIT " + .Quests, .@mob);
+		.@left = getarraysize(.Mobs);
+		copyarray .@pool[0], .Mobs[0], .@left;
+		for (.@i = 0; .@i < .Quests; .@i++) { // no monster twice
+			.@pick = rand(.@left--);
+			.@mob[.@i] = .@pool[.@pick];
+			.@pool[.@pick] = .@pool[.@left];
+		}
 		
 		for (.@i = 0; .@i < .Quests; .@i++) {
 			setd "Mission" + .@i, .@mob[.@i];
@@ -317,8 +324,6 @@ OnInit:
 		40,70;
 	setarray .Modifier[0],  // Multipliers for Base Exp, Job Exp, and Zeny rewards.
 		getbattleflag("base_exp_rate")/100,getbattleflag("job_exp_rate")/100,60;
-	.mob_db$ =              // Table name of SQL mob database
-		(checkre(0))?"mob_db_re":"mob_db";
 	setarray .Shop[0],      // Reward items: <ID>,<point cost> (about 10~20 points per hunt).
 		512,1,513,1,514,1,538,5,539,5,558,10,561,10;
 	.Blacklist$ =           // Blacklisted mob IDs.
@@ -327,6 +332,28 @@ OnInit:
 		"1300,1301,1303,1304,1305,1306,1308,1309,1311,1313,"+
 		"1515,1588,1618,1676,1677,1678,1679,1796,1797,1974,"+
 		"1975,1976,1977,1978,1979";
+
+	// The monsters to choose from: below 2000, with EXP and a card, no boss, and of two with one name (events', summoned
+	// ones) the first only.
+	freeloop(1);
+	explode(.@blacklist$, .Blacklist$, ",");
+	for (.@id = 1001; .@id < 2000; .@id++) {
+		if (getmonsterinfo(.@id, MOB_BASEEXP) <= 0 || getmonsterinfo(.@id, MOB_JOBEXP) <= 0
+			|| getmonsterinfo(.@id, MOB_MODE) & (MD_MVP|MD_STATUSIMMUNE) || inarray(.@blacklist$, "" + .@id) >= 0)
+			continue;
+		.@name$ = getmonsterinfo(.@id, MOB_NAME);
+		if (inarray(.@names$, .@name$) >= 0)
+			continue;
+		getmobdrops(.@id);
+		for (.@i = 0; .@i < $@MobDrop_count; .@i++) {
+			if (getiteminfo($@MobDrop_item[.@i], ITEMINFO_TYPE) == IT_CARD) {
+				.@names$[getarraysize(.Mobs)] = .@name$;
+				.Mobs[getarraysize(.Mobs)] = .@id;
+				break;
+			}
+		}
+	}
+	freeloop(0);
 
 	npcshopdelitem "mission_shop",512;
 	for (.@i = 0; .@i < getarraysize(.Shop); .@i += 2)

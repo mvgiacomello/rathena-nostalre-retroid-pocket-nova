@@ -66,8 +66,9 @@ class Servers:
         login, char, map_ = self.ports.values()
         self.conf("login_conf.txt", f"login_port: {login}\n")
         self.conf("char_conf.txt", f"login_port: {login}\nchar_port: {char}\n")
-        self.conf("map_conf.txt", f"char_port: {char}\nmap_port: {map_}\nnpc: npc/live_helper.txt\n"
-                  + "".join(f"npc: {npc}\n" for npc in npcs))
+        self.conf("map_conf.txt", f"char_port: {char}\nmap_port: {map_}\nnpc: npc/live_helper.txt\n")
+        with open(self.data / "npc" / "nostalre_off.conf", "a") as out:  # where the app puts the ones its player turns on
+            out.writelines(f"npc: {npc}\n" for npc in npcs)
         self.conf("battle_conf.txt", battle)
         shutil.copyfile(pathlib.Path(__file__).with_name("helper.txt"), self.data / "npc" / "live_helper.txt")
 

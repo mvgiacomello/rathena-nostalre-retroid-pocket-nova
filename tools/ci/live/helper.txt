@@ -26,6 +26,10 @@ OnWhisperGlobal:
 			atcommand "@allskill";
 		percentheal 100, 100;
 	}
+	else if (.@c$ == "platinum") { // the skills quests give, and what builds on them
+		callfunc "F_GetPlatinumSkills";
+		atcommand "@allskill";
+	}
 	else if (.@c$ == "set")
 		setd .@a$, atoi(.@b$);
 	else if (.@c$ == "get")
@@ -58,6 +62,8 @@ OnWhisperGlobal:
 		} else
 			.@out$ = "0|0|0|0";
 	}
+	else if (.@c$ == "weaken") // <mob>#<hp>
+		setunitdata atoi(.@a$), UMOB_HP, atoi(.@b$);
 	else if (.@c$ == "sick") // it sets on the player
 		unitattack atoi(.@a$), getcharid(3);
 	else if (.@c$ == "clear")
@@ -93,10 +99,32 @@ OnWhisperGlobal:
 			if (.@units[.@i] >= 95000000)
 				.@out$ = "" + .@units[.@i] + "|" + rid2name(.@units[.@i]);
 	}
+	else if (.@c$ == "vendors") { // the Population Engine's open shops on the map
+		.@out$ = "";
+		.@count = getmapunits(BL_PC, .@map$, .@units);
+		for (.@i = 0; .@i < .@count; .@i++)
+			if (.@units[.@i] >= 95000000 && checkvending(rid2name(.@units[.@i])))
+				.@out$ += .@units[.@i] + "|";
+		.@out$ += "0";
+	}
+	else if (.@c$ == "pays") // what an NPC gives for an item
+		.@out$ = "" + getiteminfo(atoi(.@a$), ITEMINFO_SELL);
+	else if (.@c$ == "skills") { // the player's job, and the ids of their skills
+		getskilllist;
+		.@out$ = "" + Class;
+		for (.@i = 0; .@i < @skilllist_count; .@i++)
+			.@out$ += "|" + @skilllist_id[.@i];
+	}
 	else if (.@c$ == "companions")
 		.@out$ = "" + companion_count();
 	else if (.@c$ == "walkable") // around a cell: 1 where one can stand
 		.@out$ = "" + checkcell(.@a$, atoi(.@b$), atoi(.@d$), cell_chkpass);
+	else if (.@c$ == "npcat") { // the NPC on a cell
+		.@count = getareaunits(BL_NPC, .@a$, atoi(.@b$), atoi(.@d$), atoi(.@b$), atoi(.@d$), .@units);
+		.@out$ = "" + .@units[0];
+	}
+	else if (.@c$ == "mobs") // how many monsters there are on the map, and what the first one is
+		.@out$ = getmapunits(BL_MOB, .@map$, .@units) + "|" + .@units[0];
 	else if (.@c$ == "event")
 		donpcevent .@a$;
 	else if (.@c$ == "command")

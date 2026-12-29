@@ -24,7 +24,7 @@ def _recv(sock, size):
 class Client:
     asked = 0
 
-    def __init__(self, servers, user="player", name="Solo", job=0, create=True, slot=0):
+    def __init__(self, servers, user="player", name="Solo", job=0, create=True, slot=0, sex=1):
         self.servers, self.name = servers, name
         login = socket.create_connection(("127.0.0.1", servers.ports["login-server"]), 10)
         login.sendall(struct.pack("<HI24s24sB", 0x64, 0, text(user, 24), text("test", 24), 0))
@@ -39,7 +39,7 @@ class Client:
         _recv(char, 4)
         time.sleep(0.5)  # the character list
         if create:
-            char.sendall(struct.pack("<H24sBHHIB", 0xa39, text(name, 24), slot, 1, 1, job, 1))
+            char.sendall(struct.pack("<H24sBHHIB", 0xa39, text(name, 24), slot, 1, 1, job, sex))
             time.sleep(0.5)
         char.sendall(struct.pack("<HB", 0x66, slot))
         seen, deadline = b"", time.monotonic() + 10
@@ -57,8 +57,10 @@ class Client:
 
         self.sock = socket.create_connection(("127.0.0.1", servers.ports["map-server"]), 10)
         servers.clients.append(self)
-        self.seen = b""
+        self.seen = b""  # the last of the bytes the server sent
+        self.got = 0  # and how many there were
         self.lock = threading.Lock()
+        self.reading = threading.Lock()
         self.open = True
         self.send(struct.pack("<HIIIIIB", 0x436, self.account, self.char, id1, 1, 0, 1))
         _recv(self.sock, 6)  # it takes this packet only on its own: nothing more before its answer
@@ -73,7 +75,9 @@ class Client:
     def _read(self):
         try:
             while data := self.sock.recv(65536):
-                self.seen = (self.seen + data)[-1 << 20:]
+                with self.reading:
+                    self.seen = (self.seen + data)[-1 << 20:]
+                    self.got += len(data)
         except OSError:
             pass
         self.open = False
@@ -123,6 +127,37 @@ class Client:
     def end_dialog(self, npc):
         self.send(struct.pack("<HI", 0x146, npc))
 
+    def talk(self, npc, *choices, patience=2):
+        """A whole dialog: Next where there is one, these choices in its menus (and then out of them), and its end."""
+        choices = list(choices)
+        at = self.got
+        self.click(npc)
+        # Next, Close, a menu, a number and a line to fill in: what the server sends for each, the NPC's id in it
+        asks = re.compile(rb"(\xb5\0|\xb6\0|\xb7\0..|\x42\x01|\xd4\x01)" + re.escape(struct.pack("<I", npc)), re.S)
+        while asked := self._next_ask(asks, at, patience):
+            kind, at = asked
+            if kind == 0xb5:
+                self.next(npc)
+            elif kind == 0xb6:
+                break
+            elif kind == 0xb7:
+                self.choose(npc, choices.pop(0) if choices else 255)  # 255: Cancel
+            elif kind == 0x142:
+                self.send(struct.pack("<HIi", 0x143, npc, 0))
+            else:
+                self.send(struct.pack("<HHIB", 0x1d5, 9, npc, 0))
+        self.end_dialog(npc)
+        time.sleep(0.3)
+
+    def _next_ask(self, asks, at, patience):
+        deadline = time.monotonic() + patience
+        while time.monotonic() < deadline:
+            with self.reading:
+                seen, got = self.seen, self.got
+            if found := asks.search(seen, max(0, len(seen) - (got - at))):
+                return struct.unpack("<H", found[1][:2])[0], got - len(seen) + found.end()
+            time.sleep(0.05)
+
     def organize(self, name):
         self.send(struct.pack("<H24sBB", 0x1e8, text(name, 24), 0, 0))
 
@@ -134,6 +169,24 @@ class Client:
 
     def expel(self, account, name):
         self.send(struct.pack("<HI24s", 0x103, account, text(name, 24)))
+
+    def shop(self, vendor, patience=5):
+        """What a player's shop has: (item, amount, price) of each thing. Nothing when it closed meanwhile."""
+        at = self.got
+        self.send(struct.pack("<HI", 0x130, vendor))
+        deadline = time.monotonic() + patience
+        while time.monotonic() < deadline:
+            with self.reading:
+                seen, got = self.seen, self.got
+            head = re.search(rb"\x3d\x0b(..)" + re.escape(struct.pack("<I", vendor)), seen[max(0, len(seen) - (got - at)):], re.S)
+            if head:
+                size = struct.unpack("<H", head[1])[0]
+                rows = head.string[head.start() + 12:head.start() + size]
+                if len(rows) == size - 12:
+                    return [(item, amount, price) for price, amount, _, _, item in
+                            (struct.unpack_from("<IHhBI", rows, i) for i in range(0, len(rows), 64))]
+            time.sleep(0.05)
+        return []
 
     def respawn(self):
         self.send(struct.pack("<HB", 0xb2, 0))

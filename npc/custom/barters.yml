@@ -49,3 +49,4 @@ Header:
 Footer:
   Imports:
   - Path: npc/custom/booster_barters.yml
+    Mode: Renewal

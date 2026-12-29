@@ -53,6 +53,9 @@ Summary:
   NPC (Prontera 166,300) trades tickets and coins for Metal, Booster, shadow and
   Illusion gear. The shops are barters in `npc/custom/booster_barters.yml`, imported by
   `npc/custom/barters.yml`, so they load even with the event off (nothing opens them).
+  Renewal only: Classic has none of the items, so it leaves the import out.
+- Hunting Missions (`npc/custom/quests/hunting_missions.txt`, off by default) picks its
+  monsters from the loaded mob database: rAthena's asks an SQL table this fork has not got.
 - `@away on|off` (`src/map/away.cpp`), for every player: the client sends it when the
   game leaves the screen, as on a handheld put to sleep. The character is saved at once
   and stands where it is; monsters let go of it and of its companions and cannot hurt

@@ -34,13 +34,7 @@ def recruit(client, choice):
         client.warp("prontera", 150, 189)
     before = members(client)
     recruiter = client.ask("npc", "CompanionRecruiter")[0]
-    client.click(recruiter)
-    time.sleep(0.4)
-    client.next(recruiter)
-    time.sleep(0.4)
-    client.choose(recruiter, choice)
-    time.sleep(0.4)
-    client.end_dialog(recruiter)
+    client.talk(recruiter, choice)
     known = {m.id for m in before}
     return next(m for m in wait_members(client, len(before) + 1) if m.id not in known)
 
@@ -108,14 +102,18 @@ class Companions(unittest.TestCase):
 
     def test_they_fight_an_mvp(self):
         client = self.player()
-        tank, hitter = recruit(client, TANK), recruit(client, DAMAGE)
+        tank = recruit(client, TANK)
+        recruit(client, DAMAGE)
         client.warp("prt_fild08", 170, 200)
         wait_members(client, 2)
-        mvp = client.ask("monster", 1039, 3, 2000000)[0]  # Baphomet
+        mvp = client.ask("monster", 1159, 3, 2000000)[0]  # Phreeoni
         client.ask("sick", mvp)
-        client.until(lambda m: m[0] == tank.id, "mob", mvp)
-        full = client.ask("mob", mvp)[1]
-        client.until(lambda m: m[1] < full or m[1] == 0, "mob", mvp, timeout=30)
+        held = hurt = False
+        deadline = time.monotonic() + 30
+        while not (held and hurt):  # not at one time: it may be stunned, or have killed somebody by then
+            self.assertLess(time.monotonic(), deadline, (held, hurt))
+            target, hp = client.ask("mob", mvp)[:2]
+            held, hurt = held or target == tank.id, hurt or hp < 2000000
 
     def test_the_healer_heals(self):
         client = self.player()
@@ -175,13 +173,7 @@ class Companions(unittest.TestCase):
         client = self.player()
         recruit(client, TANK)
         recruiter = client.ask("npc", "CompanionRecruiter")[0]
-        client.click(recruiter)
-        time.sleep(0.4)
-        client.next(recruiter)
-        time.sleep(0.4)
-        client.choose(recruiter, 4)
-        time.sleep(0.4)
-        client.end_dialog(recruiter)
+        client.talk(recruiter, 4)
         client.until(lambda p: len(p) == 1, "party")
         self.assertEqual(client.ask("companions"), [0])
 
@@ -205,13 +197,8 @@ class Companions(unittest.TestCase):
         client.warp("e_tower", 81, 102)
         stone = client.ask("npc", "Tower Protection Stone")[0]
         for choice in (1, 2):
-            client.click(stone)
-            time.sleep(0.5)
-            client.next(stone)
-            time.sleep(0.4)
-            client.choose(stone, choice)
-            time.sleep(1.5)
-            client.end_dialog(stone)
+            client.talk(stone, choice)
+            time.sleep(1)
         inside = client.until(lambda w: "#" in str(w[0]), "where")[0]
         client.until(lambda p: p[6] == inside, "party")
         maps = [m.map for m in members(client)]
@@ -242,8 +229,7 @@ class Off(unittest.TestCase):
             client = Client(servers, "player", "Lonely")
             client.warp("prontera", 150, 189)
             recruiter = client.ask("npc", "CompanionRecruiter")[0]
-            client.click(recruiter)
+            client.talk(recruiter)
             client.wait_seen("nobody around to join you")
-            client.end_dialog(recruiter)
             self.assertEqual(client.ask("companions"), [0])
             self.assertEqual(servers.problems(), [])
