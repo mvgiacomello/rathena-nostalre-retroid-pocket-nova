@@ -53,6 +53,7 @@ class Client:
             except socket.timeout:
                 pass
         self.char = struct.unpack("<I", zone[1])[0]
+        self.start_map = zone[2].split(b".gat")[0].decode()
         char.close()
 
         self.sock = socket.create_connection(("127.0.0.1", servers.ports["map-server"]), 10)

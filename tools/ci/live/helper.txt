@@ -99,6 +99,25 @@ OnWhisperGlobal:
 			if (.@units[.@i] >= 95000000)
 				.@out$ = "" + .@units[.@i] + "|" + rid2name(.@units[.@i]);
 	}
+	else if (.@c$ == "shells") { // all of them on the map: their ids
+		.@out$ = "";
+		.@count = getmapunits(BL_PC, .@map$, .@units);
+		for (.@i = 0; .@i < .@count; .@i++)
+			if (.@units[.@i] >= 95000000)
+				.@out$ += .@units[.@i] + "|";
+		.@out$ += "0";
+	}
+	else if (.@c$ == "about") { // one of them: class, level, the six stats, weapon
+		.@out$ = "gone";
+		if (unitexists(atoi(.@a$))) {
+			.@cid = getcharid(0, rid2name(atoi(.@a$)));
+			.@out$ = readparam(Class, .@cid) + "|" + readparam(BaseLevel, .@cid);
+			setarray .@stats, bStr, bAgi, bVit, bInt, bDex, bLuk;
+			for (.@i = 0; .@i < 6; .@i++)
+				.@out$ += "|" + readparam(.@stats[.@i], .@cid);
+			.@out$ += "|" + getequipid(EQI_HAND_R, .@cid);
+		}
+	}
 	else if (.@c$ == "vendors") { // the Population Engine's open shops on the map
 		.@out$ = "";
 		.@count = getmapunits(BL_PC, .@map$, .@units);
