@@ -1,4 +1,5 @@
 """Companions: the recruiter sends them, they fight for their player, die, get up, and are there after a restart."""
+import sqlite3
 import time
 import unittest
 
@@ -172,6 +173,38 @@ class Companions(unittest.TestCase):
         self.old_problems = 0  # new logs
         client = self.back()
         self.assertEqual(sorted((m.name, m.job, m.level) for m in wait_members(client, 2)), who)
+
+    def rename_saved(self, old, new):
+        """As if somebody had come by the companion's name while its player was away."""
+        with sqlite3.connect(self.servers.db, timeout=10) as db:
+            changed = db.execute("UPDATE char_reg_str SET value = replace(value, ?, ?) WHERE key = 'POP_COMPANION$'",
+                                 (f"|{old}", f"|{new}")).rowcount
+        db.close()
+        self.assertGreater(changed, 0)
+
+    def test_its_name_is_its_own_when_it_is_back(self):
+        """A whisper went to the other one of that name."""
+        client = self.player()
+        tank = recruit(client, TANK)
+        client.warp("prt_fild08", 170, 200)
+        wait_members(client, 1)
+        client.until(lambda s: len(s) > 2, "shells", timeout=60)
+        crowd = next(client.ask("shellname", s)[0] for s in client.ask("shells")[:-1] if s != tank.id)
+        client.quit()
+        self.rename_saved(tank.name, crowd)
+        client = self.back()
+        back = wait_members(client, 1)[0]
+        self.assertEqual((back.name, client.ask("named", crowd)), (crowd, [back.id, 0]))
+        client.whisper(crowd, "bye")
+        wait_members(client, 0)
+
+    def test_a_name_a_player_has_by_now_is_not_taken(self):
+        client = self.player()
+        tank = recruit(client, TANK)
+        client.quit()
+        self.rename_saved(tank.name, self.name)
+        back = wait_members(self.back(), 1)[0]
+        self.assertNotIn(back.name, (self.name, ""))
 
     def test_one_told_to_go_stays_away(self):
         client = self.player()

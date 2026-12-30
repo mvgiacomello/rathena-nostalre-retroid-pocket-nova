@@ -209,6 +209,17 @@ static map_session_data *pop_companion_make(map_session_data &owner, party_data 
 	return shell;
 }
 
+/// One of the crowd took its name while it was away: that one goes (the stale sweep releases it), so that a whisper
+/// reaches the companion. False: the name is free, or not to be had (then it gets another one as it spawns).
+static bool pop_companion_name_clear(const pop_companions::Record &who)
+{
+	map_session_data *other = map_nick2sd(who.name.c_str(), false);
+	if (other == nullptr || !population_engine_is_population_pc(other->id) || other->pop.companion_owner != 0)
+		return false;
+	other->pop.leaving = true;
+	return true;
+}
+
 /// Brings back the companions of one player that are not with them.
 static void pop_companions_return_to(map_session_data &owner)
 {
@@ -236,6 +247,10 @@ static void pop_companions_return_to(map_session_data &owner)
 		PopHomeSlot &slot = home[i];
 		if (slot.shell_id != 0 || DIFF_TICK(now, slot.back_at) < 0)
 			continue;
+		if (pop_companion_name_clear(slot.who)) {
+			slot.back_at = now + POP_COMPANION_RETURN_MS;
+			continue;
+		}
 		const map_session_data *shell = pop_companion_make(owner, *p, slot.who);
 		if (shell == nullptr) {
 			slot.back_at = now + POP_COMPANION_RETRY_MS;

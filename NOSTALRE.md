@@ -123,7 +123,8 @@ files we do not use. Our changes carry a `nostalRE` comment:
   The shell itself goes with a logout, a restart or a map it cannot enter (WoE,
   battlegrounds, `partylock`), and is made again from them
   (`runtime/population_companion.cpp`). So is one its owner has outgrown by 5 levels: it
-  is back at their level, with its next job when due.
+  is back at their level, with its next job when due. A shell of the crowd that has its
+  name by then goes; when a player or another's companion has it, it gets a new one.
 - They enter instances (`population_engine_companion_instances`, on) and count for its
   users. `pc_setpos` on a companion, or on any shell in an instance, moves it at once
   (`population_engine_shell_warp`): a shell has no client to finish a warp, so when an

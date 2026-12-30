@@ -2650,7 +2650,8 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 
 	std::string name;
 	if (companion != nullptr && !companion->name.empty()) { // nostalRE: one that comes back, as it was
-		name = companion->name;
+		// a player has it by now, or somebody's companion: a whisper would reach the wrong one
+		name = map_nick2sd(companion->name.c_str(), false) == nullptr ? companion->name : generate_population_pc_name(index, pop_cfg);
 		eff_hair = static_cast<uint8_t>(companion->hair);
 		eff_hair_color = companion->hair_color;
 		eff_cloth = companion->clothes_color;

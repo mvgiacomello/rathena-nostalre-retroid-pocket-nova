@@ -120,6 +120,28 @@ OnWhisperGlobal:
 			.@out$ += "|" + getequipid(EQI_HAND_R, .@cid) + "|" + getequipid(EQI_ARMOR, .@cid);
 		}
 	}
+	else if (.@c$ == "shellname")
+		.@out$ = rid2name(atoi(.@a$));
+	else if (.@c$ == "clothes") { // its clothes colour
+		.@out$ = "-1";
+		if (unitexists(atoi(.@a$)))
+			.@out$ = "" + getlook(LOOK_CLOTHES_COLOR, getcharid(0, rid2name(atoi(.@a$))));
+	}
+	else if (.@c$ == "spot") { // where a unit is
+		.@out$ = "gone";
+		if (unitexists(atoi(.@a$))) {
+			getmapxy(.@m$, .@mx, .@my, BL_PC, rid2name(atoi(.@a$)));
+			.@out$ = .@m$ + "|" + .@mx + "|" + .@my;
+		}
+	}
+	else if (.@c$ == "named") { // everybody on the map with this name: their ids
+		.@out$ = "";
+		.@count = getmapunits(BL_PC, .@map$, .@units);
+		for (.@i = 0; .@i < .@count; .@i++)
+			if (rid2name(.@units[.@i]) == .@a$)
+				.@out$ += .@units[.@i] + "|";
+		.@out$ += "0";
+	}
 	else if (.@c$ == "vendors") { // the Population Engine's open shops on the map
 		.@out$ = "";
 		.@count = getmapunits(BL_PC, .@map$, .@units);
