@@ -64,6 +64,8 @@ OnWhisperGlobal:
 	}
 	else if (.@c$ == "weaken") // <mob>#<hp>
 		setunitdata atoi(.@a$), UMOB_HP, atoi(.@b$);
+	else if (.@c$ == "cast") // <mob>#<skill>#<level>#<whom>
+		unitskilluseid atoi(.@a$), atoi(.@b$), atoi(.@d$), atoi(@whispervar5$);
 	else if (.@c$ == "sick") // it sets on the player
 		unitattack atoi(.@a$), getcharid(3);
 	else if (.@c$ == "clear")
@@ -107,7 +109,7 @@ OnWhisperGlobal:
 				.@out$ += .@units[.@i] + "|";
 		.@out$ += "0";
 	}
-	else if (.@c$ == "about") { // one of them: class, level, the six stats, weapon
+	else if (.@c$ == "about") { // one of them: class, level, the six stats, weapon, armour
 		.@out$ = "gone";
 		if (unitexists(atoi(.@a$))) {
 			.@cid = getcharid(0, rid2name(atoi(.@a$)));
@@ -115,7 +117,7 @@ OnWhisperGlobal:
 			setarray .@stats, bStr, bAgi, bVit, bInt, bDex, bLuk;
 			for (.@i = 0; .@i < 6; .@i++)
 				.@out$ += "|" + readparam(.@stats[.@i], .@cid);
-			.@out$ += "|" + getequipid(EQI_HAND_R, .@cid);
+			.@out$ += "|" + getequipid(EQI_HAND_R, .@cid) + "|" + getequipid(EQI_ARMOR, .@cid);
 		}
 	}
 	else if (.@c$ == "vendors") { // the Population Engine's open shops on the map
@@ -144,6 +146,19 @@ OnWhisperGlobal:
 	}
 	else if (.@c$ == "mobs") // how many monsters there are on the map, and what the first one is
 		.@out$ = getmapunits(BL_MOB, .@map$, .@units) + "|" + .@units[0];
+	else if (.@c$ == "pets") // the player's pet and homunculus: hunger and intimacy of each
+		.@out$ = getpetinfo(PETINFO_HUNGRY) + "|" + getpetinfo(PETINFO_INTIMATE) + "|" + gethominfo(4) + "|" + gethominfo(3);
+	else if (.@c$ == "makepet") // an egg of a monster, a moment later
+		makepet atoi(.@a$);
+	else if (.@c$ == "egg") { // its place in the inventory
+		.@out$ = "-1";
+		getinventorylist;
+		for (.@i = 0; .@i < @inventorylist_count; .@i++)
+			if (getiteminfo(@inventorylist_id[.@i], ITEMINFO_TYPE) == IT_PETEGG)
+				.@out$ = "" + @inventorylist_idx[.@i];
+	}
+	else if (.@c$ == "warpparty") // everybody in the party, as an NPC does
+		warpparty .@a$, atoi(.@b$), atoi(.@d$), getcharid(1);
 	else if (.@c$ == "event")
 		donpcevent .@a$;
 	else if (.@c$ == "command")

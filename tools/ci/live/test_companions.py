@@ -3,10 +3,11 @@ import time
 import unittest
 
 from client import Client
-from servers import Servers
+from servers import ERA, Servers
 
 SWORD_LINE, PRIEST_LINE = {1, 7, 14, 4008, 4015, 4054, 4060, 4066, 4073}, {4, 8, 4009, 4057, 4063}
 ENGINE = "population_engine_enable: on\npopulation_engine_companion_revive_ms: 4000\n"
+NPC_WEAPONBRAKER, ST_FULLSTRIP = 343, 476
 DAMAGE, TANK, HEALER = 3, 1, 2  # the recruiter's menu
 
 
@@ -49,10 +50,12 @@ class Companions(unittest.TestCase):
         """A fresh character for each test: the account's last one makes room."""
         type(self).number += 1
         self.old_problems = len(self.servers.problems())
-        self.name = f"Hero {'ABCDEFGHIJKLMNOP'[self.number - 1]}"
+        self.name = f"Hero {'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[self.number - 1]}"
+        account, slot = divmod(self.number - 1, 15)  # as many as one account has
+        self.place = {"user": ("player", "second")[account], "slot": slot}
         while self.servers.clients:
             self.servers.clients.pop().quit()
-        client = Client(self.servers, "player", self.name, slot=self.number - 1)
+        client = Client(self.servers, name=self.name, **self.place)
         client.ask("level", 7, level)
         client.ask("stats", 90)
         client.ask("heal")
@@ -61,7 +64,7 @@ class Companions(unittest.TestCase):
         return client
 
     def back(self):
-        return Client(self.servers, "player", self.name, create=False, slot=self.number - 1)
+        return Client(self.servers, name=self.name, create=False, **self.place)
 
     def assert_no_problems(self):
         self.assertEqual(self.servers.problems()[self.old_problems:], [])
@@ -114,6 +117,19 @@ class Companions(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, (held, hurt))
             target, hp = client.ask("mob", mvp)[:2]
             held, hurt = held or target == tank.id, hurt or hp < 2000000
+
+    def test_nothing_takes_its_weapon_away(self):
+        """Bloody Knight breaks weapons, Moonlight Flower strips them: a player repairs theirs and puts it on again."""
+        client = self.player()
+        tank = recruit(client, TANK)
+        weapon = client.ask("about", tank.id)[-2]
+        self.assertGreater(weapon, 0)  # -1: none
+        mob = client.ask("monster", 1002, 2, 900000)[0]
+        for _ in range(25):
+            for skill, level in ((NPC_WEAPONBRAKER, 10), (ST_FULLSTRIP, 5)):
+                client.ask("cast", mob, skill, level, tank.id)
+                time.sleep(0.4)
+        self.assertEqual(client.ask("about", tank.id)[-2], weapon)
 
     def test_the_healer_heals(self):
         client = self.player()
@@ -208,6 +224,50 @@ class Companions(unittest.TestCase):
         after = client.until(lambda p: len(p) > 6 and p[6] == outside, "party")
         self.assertEqual(after[2], tank.name)
         self.assertGreater(after[5], 0)
+
+    def test_a_warp_of_the_whole_party_loses_nobody(self):
+        """A shell has no client to finish a warp: these took it off the map for good."""
+        client = self.player()
+        tank = recruit(client, TANK)
+        client.ask("command", f"@partyrecall {client.ask('partyname')[0]}")
+        client.ask("warpparty", "geffen", 119, 60)
+        for place in ("geffen", "prt_fild08"):
+            client.until(lambda p: len(p) > 6 and p[6] == place, "party")
+            self.assertEqual([m.id for m in members(client)], [tank.id])
+            client.warp("prt_fild08", 170, 200)
+
+    def test_they_wait_outside_a_battleground(self):
+        client = self.player()
+        tank = recruit(client, TANK)
+        client.warp("bat_a01", 50, 370)
+        client.until(lambda p: len(p) == 1, "party")
+        self.assertEqual(client.ask("companions"), [1])
+        client.warp("prontera", 150, 189)
+        self.assertEqual(wait_members(client, 1)[0].name, tank.name)
+
+    def test_they_are_back_when_their_player_logs_out_in_an_instance(self):
+        client = self.player(level=99)
+        tank = recruit(client, TANK)
+        client.warp("e_tower", 81, 102)
+        stone = client.ask("npc", "Tower Protection Stone")[0]
+        for choice in (1, 2):
+            client.talk(stone, choice)
+            time.sleep(1)
+        inside = client.until(lambda w: "#" in str(w[0]), "where")[0]
+        client.until(lambda p: p[6] == inside, "party")
+        client.quit()
+        client = self.back()
+        self.assertEqual(wait_members(client, 1)[0].name, tank.name)
+
+    def test_far_past_their_class_they_settle(self):
+        """Not made again and again for a level their class cannot reach."""
+        client = self.player()
+        recruit(client, TANK)
+        client.ask("level", 4252 if ERA == "renewal" else 4008, 250 if ERA == "renewal" else 99)
+        time.sleep(8)
+        first = wait_members(client, 1)[0]
+        time.sleep(4)
+        self.assertEqual([m.id for m in members(client)], [first.id])
 
     def test_one_met_in_the_field_joins_and_comes_back(self):
         client = self.player(level=60)

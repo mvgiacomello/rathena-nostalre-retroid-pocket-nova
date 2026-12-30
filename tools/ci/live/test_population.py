@@ -15,6 +15,8 @@ PLACES = [("prontera", 156, 190), ("izlude", 128, 140), ("morocc", 156, 93), ("p
 EXPECTED = {"renewal": {"prt_fild08": (1, 15), "ve_fild03": (80, 120), "gl_church": (55, 95), "lhz_dun03": (100, 200)},
             "classic": {"prt_fild08": (1, 15), "ve_fild03": (30, 75), "gl_church": (45, 80), "lhz_dun03": (85, 99)}}[ERA]
 
+KICKERS = {4046, 4047}  # a Taekwon and a Star Gladiator fight with their feet; the rest have a weapon (the helper's -1: none)
+
 
 def status_points():
     """What a character of each level has had to spend on stats."""
@@ -27,6 +29,8 @@ def cost(stat):
 
 
 class Population(unittest.TestCase):
+    maxDiff = None
+
     def test_they_could_be_players_of_this_era(self):
         numbers, points = jobs(), status_points()
         known = {numbers[name.replace("_", "").lower()] for name in trees()}
@@ -46,10 +50,11 @@ class Population(unittest.TestCase):
                     job, *rest = client.ask("about", shell)
                     if job == "gone":
                         continue
-                    level, *stats, weapon = rest
+                    level, *stats, weapon, armour = rest
                     levels.append(level)
-                    if (job not in known or level > TOP or sum(map(cost, stats)) > points[level] or not weapon):
-                        wrong.append(f"{place}: job {job} level {level} stats {stats} of {points.get(level)} weapon {weapon}")
+                    if (job not in known or level > TOP or sum(map(cost, stats)) > points[level] or armour <= 0
+                            or weapon <= 0 and job not in KICKERS):
+                        wrong.append(f"{place}: job {job} level {level} stats {stats} of {points.get(level)} weapon {weapon} armour {armour}")
                 low, high = EXPECTED.get(place, (1, TOP))
                 if len(levels) < 4 or min(levels) < low or max(levels) > high:
                     wrong.append(f"{place}: levels {sorted(levels)}, not {low} to {high}")

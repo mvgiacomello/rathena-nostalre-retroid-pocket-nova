@@ -1105,6 +1105,11 @@ void PopulationEngineDatabase::parseEquipSlotPool(
 			break;
 		}
 	}
+#ifndef RENEWAL // nostalRE: Classic's own items for the place, ClassicWeapon for Weapon
+	const std::string classic_key = std::string("Classic") + *keys.begin();
+	if (this->nodeExists(node, classic_key))
+		found_key = classic_key.c_str();
+#endif
 	if (!found_key)
 		return;
 

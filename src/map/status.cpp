@@ -3912,6 +3912,15 @@ int32 status_calc_pc_sub(map_session_data* sd, uint8 opt)
 
 	memset(&sd->bonus, 0, sizeof(sd->bonus));
 
+	// nostalRE: nobody repairs a shell's gear or puts it on again: a weapon some MVPs broke or stripped off a companion
+	// was gone for as long as it stayed
+	if( IS_POPULATION_ENGINE_ACCOUNT_ID( sd->status.account_id ) ){
+		constexpr uint16 WORN = EQP_WEAPON|EQP_SHIELD|EQP_ARMOR|EQP_HELM|EQP_GARMENT|EQP_SHOES;
+
+		sd->bonus.unbreakable_equip = WORN;
+		sd->bonus.unstripable_equip = WORN;
+	}
+
 	// Autobonus
 	pc_delautobonus(*sd, sd->autobonus, true);
 	pc_delautobonus(*sd, sd->autobonus2, true);

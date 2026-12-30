@@ -2626,6 +2626,9 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 			x, y, map_id, index);
 		return nullptr;
 	}
+	// nostalRE: a shield would take a two-handed weapon off again, and leave the shell with none
+	if (const std::shared_ptr<item_data> arms = item_db.find(weapon); arms != nullptr && (arms->equip & EQP_ARMS) == EQP_ARMS)
+		shield = 0;
 
 	uint8_t eff_hair = hair_style;
 	uint16_t eff_hair_color = hair_color;
@@ -5369,7 +5372,8 @@ static void pop_companions_maintain()
 			continue; // dismissed above
 		map_session_data *shell = map_id2sd(id);
 		if (shell == nullptr || !population_engine_is_population_pc(id)) {
-			g_pop_companions.erase(it); // released by a path that did not dismiss it
+			pop_companion_home_leave(it->second.owner_char_id, id, false); // released by a path that did not dismiss it
+			g_pop_companions.erase(it);
 			continue;
 		}
 		PopCompanion &c = it->second;
