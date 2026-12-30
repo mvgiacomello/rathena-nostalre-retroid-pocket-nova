@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring> //memcpy
 #include <memory>
+#include <vector>
 
 #include <common/malloc.hpp>
 #include <common/showmsg.hpp>
@@ -1416,6 +1417,22 @@ static bool chmapif_is_save_packet( int32 cmd ){
 class ChmapifSaveBatch{
 	bool open = false;
 
+	/// Nothing of the batch was kept (a full disk), yet char_mmo_char_tosql counts it as saved and would never write it
+	/// again. Reads back what the database really has, so the next save writes the difference.
+	static void reload(){
+		std::vector<uint32> ids;
+
+		for( const auto& entry : char_get_chardb() )
+			ids.push_back( entry.first );
+
+		for( const uint32 id : ids ){
+			struct mmo_charstatus status;
+
+			char_get_chardb().erase( id );
+			char_mmo_char_fromsql( id, &status, true );
+		}
+	}
+
 public:
 	void next( int32 cmd ){
 		if( chmapif_is_save_packet( cmd ) == this->open )
@@ -1435,6 +1452,7 @@ public:
 		if( SQL_ERROR == Sql_QueryStr( sql_handle, "COMMIT" ) ){
 			Sql_ShowDebug( sql_handle );
 			Sql_QueryStr( sql_handle, "ROLLBACK" );
+			this->reload();
 		}
 	}
 

@@ -51,6 +51,32 @@ class Saves(unittest.TestCase):
         self.servers.start()
         self.assertEqual(Client(self.servers, create=False).ask("vitals")[3], 4242)
 
+    def test_a_save_the_disk_refused_is_made_again(self):
+        """The database takes every query of a save and then not the whole, as with a full disk."""
+        client = self.client
+        client.ask("set", "Zeny", 100)
+        client.chat("@away on")
+        self.until_saved(100)
+        with sqlite3.connect(self.servers.db, timeout=10) as db:
+            db.executescript("""CREATE TABLE full_disk (id INTEGER REFERENCES `char` (`char_id`) DEFERRABLE INITIALLY DEFERRED);
+                CREATE TRIGGER full_disk AFTER UPDATE ON `char` BEGIN INSERT INTO full_disk VALUES (-1); END;""")
+        db.close()
+        client.ask("set", "Zeny", 200)
+        client.chat("@away on")
+        self.servers.wait_log("char-server", "FOREIGN KEY constraint failed")
+        self.assertEqual(self.saved()[0], 100)
+        with sqlite3.connect(self.servers.db, timeout=10) as db:
+            db.executescript("DROP TRIGGER full_disk; DROP TABLE full_disk;")
+        db.close()
+        client.chat("@away on")  # the same character as before: there is room now
+        self.until_saved(200)
+
+    def until_saved(self, zeny):
+        deadline = time.monotonic() + 5
+        while self.saved()[0] != zeny:
+            self.assertLess(time.monotonic(), deadline, f"{self.saved()[0]} zeny saved, not {zeny}")
+            time.sleep(0.1)
+
     def test_a_clean_stop_leaves_one_file(self):
         self.assertEqual(set(self.servers.stop().values()), {0})
         self.assertEqual([p.name for p in self.servers.db.parent.iterdir()], ["ragnarok.db"])
