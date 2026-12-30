@@ -61,7 +61,8 @@ Summary:
   and stands where it is; monsters let go of it and of its companions and cannot hurt
   them, and it earns nothing. Any act of the player ends it, as does logging out: a walk,
   an attack, a skill, an item, a click on an NPC, another command. Talk does not, nor do
-  the packets a client sends by itself. HP and SP come back meanwhile, as when sitting still.
+  the packets a client sends by itself. HP and SP come back meanwhile, as when sitting still, and
+  a pet and a homunculus do not get hungrier: one that starves is lost.
 - Instances for one: no NPC asks for a second party member (Endless Tower, Orc's Memory,
   Nidhoggur's Nest, Sealed Shrine did), and a click on an NPC that books instances makes a
   party of one for a player who has none (`instance_party_of_one`, on;
@@ -105,6 +106,10 @@ files we do not use. Our changes carry a `nostalRE` comment:
   it, and if nobody does it gets up next to its owner when they change map or
   after `population_engine_companion_revive_ms`.
   `population_engine_companion_max` sets the limit per player.
+- Nothing breaks or strips a shell's gear (`status_calc_pc_sub`): it cannot repair it or
+  put it on again. One with a two-handed weapon gets no shield.
+- Classic has none of the Paradise gear most of `db/population_gear_sets.yml` is made of, so
+  a set names Classic's own under `ClassicWeapon`, `ClassicArmor` and so on, read instead.
 - A companion has a role: a tank (Swordman's line) draws the monsters on the others to
   itself, bosses and the undead too, and does not run at low HP; a healer (Acolyte's
   line, but Monks) and a damage dealer (the rest) play as their class does. All fight an
@@ -297,8 +302,9 @@ The game data has one map per name, and in a current client that is the Renewal 
 05 and 08, Izlude, Alberta and Morocc differ from the towns Classic had. What the server calls ground must be what the client draws,
 so Classic uses Renewal's:
 
-- **Cells**: `db/pre-re/map_cache.dat` has the entries of `db/re/map_cache.dat`, but for `gefenia04`, `rag_fes` and
-  `ygg_fruit`, whose cells there come from a newer client than kRO's of 2025-07-16; rAthena's match that one.
+- **Cells**: `db/pre-re/map_cache.dat` has all entries of `db/re/map_cache.dat`. `gefenia04`, `rag_fes` and `ygg_fruit`
+  are in neither: rAthena's own (`db/map_cache.dat`) match kRO's client of 2025-07-16, and the ones that were in
+  `db/re` did not.
   After a change to Renewal's cache, make the same one here.
 - **NPCs and warps**: Izlude's and Alberta's warps are Renewal's files, loaded by `npc/pre-re/scripts_*.conf`. Classic's
   own NPCs there were moved to ground one can reach, mostly where Renewal has them. The official who sends
