@@ -29,7 +29,9 @@ Summary:
 - Saves survive a battery pulled or an app killed: the char-server's connection is
   `synchronous=FULL`, the packets of one character save are one transaction
   (`ChmapifSaveBatch`, `src/char/char_mapif.cpp`), and a char-server told to stop reads
-  what the map server still sends first, for 8 s at most (`char_finish_map_saves`).
+  what the map server still sends first, for 8 s at most (`char_finish_map_saves`). When
+  the database refuses a save (a full disk), the next one writes the character again, and
+  the script variables, which the map server sends only once.
 - Query fixes for SQLite operator precedence and trailing-space login IDs.
 - `RA_KEEP_CWD` keeps the working directory when binaries live apart from
   `conf/`; overridable CMake output directories for cross builds.

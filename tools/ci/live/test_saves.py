@@ -55,21 +55,56 @@ class Saves(unittest.TestCase):
         """The database takes every query of a save and then not the whole, as with a full disk."""
         client = self.client
         client.ask("set", "Zeny", 100)
+        client.ask("set", "QUEST_STEP", 1)
+        client.ask("set", "QUEST_OVER", 1)
         client.chat("@away on")
         self.until_saved(100)
-        with sqlite3.connect(self.servers.db, timeout=10) as db:
-            db.executescript("""CREATE TABLE full_disk (id INTEGER REFERENCES `char` (`char_id`) DEFERRABLE INITIALLY DEFERRED);
-                CREATE TRIGGER full_disk AFTER UPDATE ON `char` BEGIN INSERT INTO full_disk VALUES (-1); END;""")
-        db.close()
+        self.full_disk()
         client.ask("set", "Zeny", 200)
+        client.ask("set", "QUEST_STEP", 2)
+        client.ask("set", "QUEST_OVER", 0)
         client.chat("@away on")
         self.servers.wait_log("char-server", "FOREIGN KEY constraint failed")
         self.assertEqual(self.saved()[0], 100)
-        with sqlite3.connect(self.servers.db, timeout=10) as db:
-            db.executescript("DROP TRIGGER full_disk; DROP TABLE full_disk;")
-        db.close()
+        self.room_again()
         client.chat("@away on")  # the same character as before: there is room now
         self.until_saved(200)
+        self.until_steps([("QUEST_STEP", 2)])
+
+    def test_variables_the_disk_refused_are_there_on_return(self):
+        """Even when the player left before there was room again."""
+        client = self.client
+        client.ask("set", "QUEST_STEP", 1)
+        self.until_steps([("QUEST_STEP", 1)])
+        self.full_disk()
+        client.ask("set", "QUEST_STEP", 2)
+        client.logout()
+        self.servers.wait_log("map-server", "logged off")
+        time.sleep(1)
+        self.assertEqual(self.steps(), [("QUEST_STEP", 1)])
+        self.room_again()
+        self.assertEqual(Client(self.servers, create=False).ask("get", "QUEST_STEP"), [2])
+
+    def until_steps(self, steps):
+        deadline = time.monotonic() + 5
+        while self.steps() != steps:
+            self.assertLess(time.monotonic(), deadline, f"{self.steps()} saved, not {steps}")
+            time.sleep(0.1)
+
+    def steps(self):
+        return self.servers.sql("SELECT key, value FROM char_reg_num WHERE key LIKE 'QUEST\\_%' ESCAPE '\\'")
+
+    def full_disk(self):
+        with sqlite3.connect(self.servers.db, timeout=10) as db:
+            db.executescript("""CREATE TABLE full_disk (id INTEGER REFERENCES `char` (`char_id`) DEFERRABLE INITIALLY DEFERRED);
+                CREATE TRIGGER full_disk AFTER UPDATE OF zeny ON `char` BEGIN INSERT INTO full_disk VALUES (-1); END;
+                CREATE TRIGGER full_disk_too AFTER INSERT ON char_reg_num BEGIN INSERT INTO full_disk VALUES (-1); END;""")
+        db.close()
+
+    def room_again(self):
+        with sqlite3.connect(self.servers.db, timeout=10) as db:
+            db.executescript("DROP TRIGGER full_disk; DROP TRIGGER full_disk_too; DROP TABLE full_disk;")
+        db.close()
 
     def until_saved(self, zeny):
         deadline = time.monotonic() + 5

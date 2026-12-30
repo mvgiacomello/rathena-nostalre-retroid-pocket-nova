@@ -1276,10 +1276,11 @@ int32 mapif_parse_WisToGM(int32 fd)
 }
 
 // Save account_reg into sql (type=2)
-int32 mapif_parse_Registry(int32 fd)
+// nostalRE: from the packet's bytes: char_mapif.cpp saves them again when the database refused them
+void inter_savereg_packet(const uint8* p)
 {
-	uint32 account_id = RFIFOL(fd, 4), char_id = RFIFOL(fd, 8);
-	uint16 count = RFIFOW(fd, 12);
+	uint32 account_id = RBUFL(p, 4), char_id = RBUFL(p, 8);
+	uint16 count = RBUFW(p, 12);
 
 	if( count ) {
 		int32 cursor = 14, i;
@@ -1289,18 +1290,18 @@ int32 mapif_parse_Registry(int32 fd)
 			chlogif_upd_global_accreg(account_id,char_id);
 
 		for(i = 0; i < count; i++) {
-			size_t lenkey = RFIFOB( fd, cursor );
-			const char* src_key= RFIFOCP(fd, cursor + 1);
+			size_t lenkey = RBUFB( p, cursor );
+			const char* src_key= RBUFCP(p, cursor + 1);
 			std::string key( src_key, lenkey );
 			cursor += static_cast<decltype(cursor)>( lenkey + 1 );
 
-			uint32  index = RFIFOL(fd, cursor);
+			uint32  index = RBUFL(p, cursor);
 			cursor += 4;
 
-			switch (RFIFOB(fd, cursor++)) {
+			switch (RBUFB(p, cursor++)) {
 				// int32
 				case 0:
-					inter_savereg( account_id, char_id, key.c_str(), index, RFIFOQ( fd, cursor ), nullptr, false );
+					inter_savereg( account_id, char_id, key.c_str(), index, RBUFQ( p, cursor ), nullptr, false );
 					cursor += 8;
 					break;
 				case 1:
@@ -1309,8 +1310,8 @@ int32 mapif_parse_Registry(int32 fd)
 				// str
 				case 2:
 				{
-					size_t len_val = RFIFOB( fd, cursor );
-					const char* src_val= RFIFOCP(fd, cursor + 1);
+					size_t len_val = RBUFB( p, cursor );
+					const char* src_val= RBUFCP(p, cursor + 1);
 					std::string sval( src_val, len_val );
 					cursor += static_cast<decltype(cursor)>( len_val + 1 );
 					inter_savereg( account_id, char_id, key.c_str(), index, 0, sval.c_str(), true );
@@ -1320,8 +1321,8 @@ int32 mapif_parse_Registry(int32 fd)
 					inter_savereg( account_id, char_id, key.c_str(), index, 0, nullptr, true );
 					break;
 				default:
-					ShowError("mapif_parse_Registry: unknown type %d\n",RFIFOB(fd, cursor - 1));
-					return 1;
+					ShowError("mapif_parse_Registry: unknown type %d\n",RBUFB(p, cursor - 1));
+					return;
 			}
 
 		}
@@ -1329,6 +1330,11 @@ int32 mapif_parse_Registry(int32 fd)
 		if (isLoginActive)
 			chlogif_prepsend_global_accreg();
 	}
+}
+
+int32 mapif_parse_Registry(int32 fd)
+{
+	inter_savereg_packet(RFIFOP(fd, 0));
 	return 0;
 }
 

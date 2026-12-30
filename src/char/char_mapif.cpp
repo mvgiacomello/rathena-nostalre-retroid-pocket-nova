@@ -1415,7 +1415,12 @@ static bool chmapif_is_save_packet( int32 cmd ){
 /// nostalRE: consecutive save packets go into the database as one transaction: a power cut keeps all of a save or none
 /// of it (never the inventory of one moment with the zeny of another), and the disk is waited for once, not per query.
 class ChmapifSaveBatch{
+	using Packets = std::vector<std::vector<uint8>>;
+
 	bool open = false;
+	Packets variables; ///< the ones of this batch
+	/// The ones of batches the database refused: the map server sends a variable once, when it changed.
+	static inline Packets refused;
 
 	/// Nothing of the batch was kept (a full disk), yet char_mmo_char_tosql counts it as saved and would never write it
 	/// again. Reads back what the database really has, so the next save writes the difference.
@@ -1434,15 +1439,24 @@ class ChmapifSaveBatch{
 	}
 
 public:
-	void next( int32 cmd ){
-		if( chmapif_is_save_packet( cmd ) == this->open )
-			return;
-		if( this->open )
-			this->commit();
-		else if( SQL_ERROR == Sql_QueryStr( sql_handle, "START TRANSACTION" ) )
-			Sql_ShowDebug( sql_handle ); // each query is saved by itself, as without a batch
-		else
-			this->open = true;
+	void next( int32 fd ){
+		const int32 cmd = RFIFOW( fd, 0 );
+		// 0x3005: a character's variables are about to be read, so the refused ones come first
+		const bool save = chmapif_is_save_packet( cmd ) || ( cmd == 0x3005 && !refused.empty() );
+
+		if( save != this->open ){
+			if( this->open )
+				this->commit();
+			else if( SQL_ERROR == Sql_QueryStr( sql_handle, "START TRANSACTION" ) )
+				Sql_ShowDebug( sql_handle ); // each query is saved by itself, as without a batch
+			else{
+				this->open = true;
+				for( const auto& packet : refused )
+					inter_savereg_packet( packet.data() );
+			}
+		}
+		if( this->open && cmd == 0x3004 && RFIFOREST( fd ) >= 4 && RFIFOREST( fd ) >= RFIFOW( fd, 2 ) )
+			this->variables.emplace_back( RFIFOP( fd, 0 ), RFIFOP( fd, RFIFOW( fd, 2 ) ) );
 	}
 
 	void commit(){
@@ -1453,7 +1467,10 @@ public:
 			Sql_ShowDebug( sql_handle );
 			Sql_QueryStr( sql_handle, "ROLLBACK" );
 			this->reload();
-		}
+			refused.insert( refused.end(), this->variables.begin(), this->variables.end() );
+		}else
+			refused.clear();
+		this->variables.clear();
 	}
 
 	~ChmapifSaveBatch(){
@@ -1494,7 +1511,7 @@ int32 chmapif_parse(int32 fd){
 	while(RFIFOREST(fd) >= 2){
 		int32 next=1;
 #ifdef RA_SQLITE
-		save_batch.next( RFIFOW( fd, 0 ) );
+		save_batch.next( fd );
 #endif
 		switch(RFIFOW(fd,0)){
 			case 0x2afa: next=chmapif_parse_getmapname(fd,id); break;
