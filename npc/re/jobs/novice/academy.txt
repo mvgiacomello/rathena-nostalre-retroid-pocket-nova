@@ -29,7 +29,7 @@ OnTouch:
 	}
 	end;
 OnTimer9000:
-	mapannounce strnpcinfo(4), "[Tip] Hold L2 or R2 to turn the camera.", bc_map,0xFF0000;
+	mapannounce strnpcinfo(4), "[Tip] Turn the camera with the right stick.", bc_map,0xFF0000;
 	end;
 OnTimer18000:
 	mapannounce strnpcinfo(4), "[Tip] You can leave through the bluish warp gate.", bc_map,0xFF0000;
