@@ -101,5 +101,30 @@ class Away(unittest.TestCase):
         self.assertNotIn(b"Solo : @away", self.client.seen)
 
 
+class Pets(unittest.TestCase):
+    def test_they_do_not_starve_with_nobody_there(self):
+        """A night's sleep would be the end of a homunculus: one that starves is deleted."""
+        battle = ("population_engine_enable: off\npet_hungry_delay_rate: 10\n"  # a Poring every 12 s, not 120
+                  "homunculus_starving_rate: 100\nhomunculus_starving_delay: 1000\n")
+        with Servers(battle=battle) as servers:
+            client = Client(servers, "player", "Keeper")
+            client.ask("level", 18, 90)  # an Alchemist
+            client.ask("command", "@makehomun 6001")
+            client.ask("makepet", PORING)
+            egg = client.until(lambda e: e[0] >= 0, "egg")[0]
+            client.ask("command", "@hatch")
+            client.hatch(egg)
+            start = client.until(lambda p: p[0] > 0 and p[3] > 0, "pets")
+            client.until(lambda p: p[0] < start[0] and p[2] < start[2], "pets")  # they do get hungry
+            client.chat("@away on")
+            time.sleep(1.5)
+            asleep = client.ask("pets")
+            time.sleep(14)
+            self.assertEqual(client.ask("pets"), asleep)
+            client.chat("@away off")
+            client.until(lambda p: p[0] < asleep[0], "pets")
+            self.assertEqual(servers.problems(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

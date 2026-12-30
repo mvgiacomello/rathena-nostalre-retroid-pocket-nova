@@ -859,6 +859,11 @@ static TIMER_FUNC(pet_hungry){
 	else
 		interval = pet_db_ptr->hungry_delay;
 
+	if( sd->state.away ){ // nostalRE: nobody is there to feed it, for a night maybe
+		pd->pet_hungry_timer = add_timer( tick + max( interval, 1 ), pet_hungry, sd->id, 0 );
+		return 0;
+	}
+
 	pd->pet.hungry -= pet_db_ptr->fullness;
 
 	if( pd->pet.hungry < PET_HUNGRY_NONE ) {

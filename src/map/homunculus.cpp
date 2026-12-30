@@ -943,6 +943,11 @@ static TIMER_FUNC(hom_hungry){
 
 	hd->hungry_timer = INVALID_TIMER;
 
+	if( sd->state.away ){ // nostalRE: nobody is there to feed it, and one that starves is gone for good
+		hd->hungry_timer = add_timer( tick + hd->homunculusDB->hungryDelay, hom_hungry, sd->id, 0 );
+		return 0;
+	}
+
 	hd->homunculus.hunger--;
 	if(hd->homunculus.hunger <= 10) {
 		clif_emotion( *hd, ET_FRET );

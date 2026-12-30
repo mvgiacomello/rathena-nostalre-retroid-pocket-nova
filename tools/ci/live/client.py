@@ -113,6 +113,10 @@ class Client:
     def skill(self, skill, level, target):
         self.send(struct.pack("<HHHI", 0x438, level, skill, target))
 
+    def hatch(self, egg):
+        """The egg in this place of the inventory, once the list of eggs is open."""
+        self.send(struct.pack("<HH", 0x1a7, egg + 2))
+
     def take(self, item):
         self.send(struct.pack("<HI", 0x362, item))
 
