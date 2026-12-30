@@ -47,6 +47,23 @@ void chmapif_connectack(int32 fd, uint8 errCode);
 void chmapif_charselres(int32 fd, uint32 aid, uint8 res);
 void chmapif_changemapserv_ack(int32 fd, bool nok);
 
+/// nostalRE: while one lives the database shows the saves it refused (a full disk) as well. Only to read: what is written
+/// meanwhile is gone when it refuses them again.
+class ChmapifRefusedSaves{
+	const bool open;
+
+public:
+	const bool known; ///< false: another program holds the database, which shows older data
+
+	ChmapifRefusedSaves();
+	~ChmapifRefusedSaves();
+	ChmapifRefusedSaves( const ChmapifRefusedSaves& ) = delete;
+	ChmapifRefusedSaves& operator=( const ChmapifRefusedSaves& ) = delete;
+};
+
+/// nostalRE: writes the saves again that the database refused. True: there are none left.
+bool chmapif_save_refused();
+
 int32 chmapif_parse(int32 fd);
 int32 chmapif_init(int32 fd);
 void chmapif_server_init(int32 id);

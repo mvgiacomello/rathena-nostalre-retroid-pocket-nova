@@ -29,9 +29,13 @@ Summary:
 - Saves survive a battery pulled or an app killed: the char-server's connection is
   `synchronous=FULL`, the packets of one character save are one transaction
   (`ChmapifSaveBatch`, `src/char/char_mapif.cpp`), and a char-server told to stop reads
-  what the map server still sends first, for 8 s at most (`char_finish_map_saves`). When
-  the database refuses a save (a full disk), the next one writes the character again, and
-  the script variables, which the map server sends only once.
+  what the map server still sends first, for 8 s at most (`char_finish_map_saves`).
+- A save the database refuses (a full disk) loses nothing while the char-server runs. The map server counts most of it as
+  saved and sends it once: storages, variables, quests, achievements, and all of a player who left. So the char-server
+  keeps the refused packets, the newest of each thing (`refused_saves`, `src/char/char_mapif.cpp`), and writes them again
+  in one transaction before the next save, before any other packet and when it stops. What asks for them meanwhile (a
+  login, a storage) is answered inside that transaction, so it is right even when the disk is still full. A character is
+  not deleted while some are left. They are in memory only: a char-server killed before there is room loses them.
 - Query fixes for SQLite operator precedence and trailing-space login IDs.
 - `RA_KEEP_CWD` keeps the working directory when binaries live apart from
   `conf/`; overridable CMake output directories for cross builds.

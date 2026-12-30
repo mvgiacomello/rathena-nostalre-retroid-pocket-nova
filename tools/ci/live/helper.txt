@@ -40,6 +40,19 @@ OnWhisperGlobal:
 	}
 	else if (.@c$ == "item")
 		getitem atoi(.@a$), atoi(.@b$);
+	else if (.@c$ == "stack") { // an item in the inventory: its place, and how many
+		.@out$ = "-1|0";
+		getinventorylist;
+		for (.@i = 0; .@i < @inventorylist_count; .@i++)
+			if (@inventorylist_id[.@i] == atoi(.@a$))
+				.@out$ = @inventorylist_idx[.@i] + "|" + @inventorylist_amount[.@i];
+	}
+	else if (.@c$ == "storage")
+		openstorage;
+	else if (.@c$ == "achieve")
+		achievementcomplete atoi(.@a$);
+	else if (.@c$ == "achieved")
+		.@out$ = "" + (achievementinfo(atoi(.@a$), ACHIEVEINFO_COMPLETE) > 0);
 	else if (.@c$ == "vitals")
 		.@out$ = Hp + "|" + MaxHp + "|" + BaseExp + "|" + Zeny;
 	else if (.@c$ == "heal")

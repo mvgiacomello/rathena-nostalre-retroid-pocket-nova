@@ -7,6 +7,8 @@ import unittest
 from client import Client
 from servers import Servers
 
+ACHIEVEMENT = 110000  # one of both eras that nothing here earns by itself
+
 
 class Saves(unittest.TestCase):
     def setUp(self):
@@ -105,6 +107,118 @@ class Saves(unittest.TestCase):
         time.sleep(2)
         self.assertEqual(self.steps(), [("QUEST_STEP", 3)])
 
+    def test_a_deposit_and_a_withdrawal_the_disk_refused(self):
+        """The map server sends the storage once, when it changed, but the inventory with every save."""
+        client = self.client
+        client.ask("item", 501, 10)
+        self.store(4)
+        self.until_items(6, 4)
+        for amount, inventory, storage in ((2, 4, 6), (-5, 9, 1)):
+            with self.subTest(amount=amount):
+                self.full_disk()
+                self.store(amount)
+                self.until_refused()
+                self.room_again()
+                client.chat("@away on")
+                self.until_items(inventory, storage)
+                time.sleep(1)  # and it stays so
+                self.assertEqual(self.items(), (inventory, storage))
+
+    def test_a_deposit_the_disk_refused_is_there_on_return(self):
+        """Back before there is room: the player finds what the last save had, all of it, and goes on from there."""
+        client = self.client
+        client.ask("item", 501, 10)
+        client.ask("set", "Zeny", 100)
+        self.store(4)
+        self.until_items(6, 4)
+        self.until_saved(100)
+        self.full_disk()
+        client.ask("set", "Zeny", 200)
+        self.store(2)
+        client.logout()
+        self.servers.wait_log("map-server", "logged off")
+        time.sleep(1)
+        self.assertEqual((self.items(), self.saved()[0]), ((6, 4), 100))
+        self.client = client = Client(self.servers, create=False)
+        self.assertEqual(client.until(lambda a: a[0] >= 0, "stack", 501)[1], 4)
+        self.assertEqual(client.ask("vitals")[3], 200)
+        self.store(-5)  # one more than the database has
+        self.assertEqual(client.ask("stack", 501)[1], 9)
+        self.room_again()
+        client.chat("@away on")
+        self.until_items(9, 1)
+        self.assertEqual(self.saved()[0], 200)
+
+    def test_an_achievement_the_disk_refused(self):
+        client = self.client
+        client.ask("set", "Zeny", 100)
+        client.chat("@away on")
+        self.until_saved(100)
+        self.full_disk()
+        client.ask("achieve", ACHIEVEMENT)
+        client.chat("@away on")
+        self.until_refused()
+        self.assertEqual(self.achieved(), [])
+        self.room_again()
+        client.chat("@away on")
+        deadline = time.monotonic() + 5
+        while self.achieved() != [(ACHIEVEMENT,)]:
+            self.assertLess(time.monotonic(), deadline, "the achievement is not saved")
+            time.sleep(0.1)
+
+    def test_what_the_disk_refused_is_written_at_the_stop(self):
+        """Nobody plays any more when there is room."""
+        client = self.client
+        client.ask("item", 501, 10)
+        self.store(4)
+        self.until_items(6, 4)
+        self.full_disk()
+        self.store(2)
+        client.logout()
+        self.servers.wait_log("map-server", "logged off")
+        self.servers.stop("map-server")
+        self.assertEqual(self.items(), (6, 4))
+        self.room_again()
+        self.servers.stop("char-server")
+        self.assertEqual(self.items(), (4, 6))
+        self.assertEqual(self.saved()[2], 0)
+
+    def store(self, amount):
+        """So many potions into the storage, or out of it."""
+        client = self.client
+        client.ask("storage")
+        place, had = client.ask("stack", 501)
+        if amount > 0:
+            client.store(place, amount)
+        else:
+            client.take_back(0, -amount)
+        client.until(lambda a: a[1] == had - amount, "stack", 501)
+        client.close_storage()
+
+    def items(self):
+        """How many potions the database has: in the inventory, in the storage."""
+        return tuple(self.servers.sql(f"SELECT COALESCE(SUM(amount), 0) FROM {table} WHERE nameid = 501")[0][0]
+                     for table in ("inventory", "storage"))
+
+    def until_items(self, inventory, storage):
+        deadline = time.monotonic() + 5
+        while self.items() != (inventory, storage):
+            self.assertLess(time.monotonic(), deadline, f"{self.items()} saved, not {(inventory, storage)}")
+            time.sleep(0.1)
+
+    def achieved(self):
+        return self.servers.sql("SELECT id FROM achievement WHERE id = ? AND completed IS NOT NULL", ACHIEVEMENT)
+
+    def until_refused(self):
+        """One more save since the disk was full."""
+        deadline = time.monotonic() + 10
+        while self.refusals() == self.refused:
+            self.assertLess(time.monotonic(), deadline, "no save was refused")
+            time.sleep(0.1)
+
+    def refusals(self):
+        return self.servers.log("char-server").count("FOREIGN KEY constraint failed")
+
     def until_steps(self, steps):
         deadline = time.monotonic() + 5
         while self.steps() != steps:
@@ -115,15 +229,21 @@ class Saves(unittest.TestCase):
         return self.servers.sql("SELECT key, value FROM char_reg_num WHERE key LIKE 'QUEST\\_%' ESCAPE '\\'")
 
     def full_disk(self):
+        """No COMMIT with a change to one of these goes through."""
+        self.refused = self.refusals()
+        changes = [("UPDATE OF zeny", "char"), ("INSERT", "char_reg_num"),
+                   *((change, table) for change in ("INSERT", "UPDATE", "DELETE") for table in ("inventory", "storage", "achievement"))]
         with sqlite3.connect(self.servers.db, timeout=10) as db:
-            db.executescript("""CREATE TABLE full_disk (id INTEGER REFERENCES `char` (`char_id`) DEFERRABLE INITIALLY DEFERRED);
-                CREATE TRIGGER full_disk AFTER UPDATE OF zeny ON `char` BEGIN INSERT INTO full_disk VALUES (-1); END;
-                CREATE TRIGGER full_disk_too AFTER INSERT ON char_reg_num BEGIN INSERT INTO full_disk VALUES (-1); END;""")
+            db.execute("CREATE TABLE full_disk (id INTEGER REFERENCES `char` (`char_id`) DEFERRABLE INITIALLY DEFERRED)")
+            for i, (change, table) in enumerate(changes):
+                db.execute(f"CREATE TRIGGER full_disk_{i} AFTER {change} ON `{table}` BEGIN INSERT INTO full_disk VALUES (-1); END")
         db.close()
 
     def room_again(self):
         with sqlite3.connect(self.servers.db, timeout=10) as db:
-            db.executescript("DROP TRIGGER full_disk; DROP TRIGGER full_disk_too; DROP TABLE full_disk;")
+            for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'full_disk%'").fetchall():
+                db.execute(f"DROP TRIGGER {name}")
+            db.execute("DROP TABLE full_disk")
         db.close()
 
     def until_saved(self, zeny):

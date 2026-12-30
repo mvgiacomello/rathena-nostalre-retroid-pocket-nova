@@ -920,6 +920,13 @@ void chclif_send_map_data( int32 fd, std::shared_ptr<struct mmo_charstatus> cd, 
 	socket_send( fd, p );
 }
 
+/// nostalRE: the character a player chose, as the last save has it, which the database may still refuse
+static bool chclif_load_char( uint32 char_id, struct mmo_charstatus& status ){
+	ChmapifRefusedSaves refused;
+
+	return refused.known && char_mmo_char_fromsql( char_id, &status, true );
+}
+
 bool chclif_parse_select_accessible_map( int32 fd, struct char_session_data& sd ){
 #if PACKETVER >= 20100714
 	const PACKET_CH_SELECT_ACCESSIBLE_MAPNAME* p = reinterpret_cast<PACKET_CH_SELECT_ACCESSIBLE_MAPNAME*>( RFIFOP( fd, 0 ) );
@@ -957,7 +964,7 @@ bool chclif_parse_select_accessible_map( int32 fd, struct char_session_data& sd 
 
 	struct mmo_charstatus char_dat;
 
-	if( !char_mmo_char_fromsql( char_id, &char_dat, true ) ) {
+	if( !chclif_load_char( char_id, char_dat ) ) {
 		/* failed? set it back offline */
 		char_set_char_offline( char_id, sd.account_id );
 		/* failed to load something. REJECT! */
@@ -1116,7 +1123,7 @@ bool chclif_parse_charselect( int32 fd, struct char_session_data& sd ){
 	char_set_char_online(-2,char_id,sd.account_id);
 
 	struct mmo_charstatus char_dat;
-	if( !char_mmo_char_fromsql(char_id, &char_dat, true) ) { /* failed? set it back offline */
+	if( !chclif_load_char( char_id, char_dat ) ) { /* failed? set it back offline */
 		char_set_char_offline(char_id, sd.account_id);
 		/* failed to load something. REJECT! */
 		chclif_reject(fd, 0); // rejected from server
@@ -1651,6 +1658,7 @@ int32 chclif_parse(int32 fd) {
 		uint16 cmd;
 
 		cmd = RFIFOW(fd,0);
+		chmapif_save_refused(); // nostalRE: before anything here changes the same characters
 
 #if PACKETVER_SUPPORTS_PINCODE
 		// If the pincode system is enabled

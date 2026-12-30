@@ -41,6 +41,5 @@ extern Sql* sql_handle;
 extern Sql* lsql_handle;
 
 int32 inter_accreg_fromsql(uint32 account_id, uint32 char_id, int32 fd, int32 type);
-void inter_savereg_packet(const uint8* p);
 
 #endif /* INTER_HPP */

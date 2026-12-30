@@ -908,6 +908,7 @@ int32 char_mmo_gender( const struct char_session_data *sd, const struct mmo_char
 //=====================================================================================================
 // Loads the basic character rooster for the given account. Returns total buffer used.
 int32 char_mmo_chars_fromsql( char_session_data& sd, CHARACTER_INFO chars[], uint8* count ){
+	ChmapifRefusedSaves refused; // nostalRE
 	SqlStmt stmt{ *sql_handle };
 	struct mmo_charstatus p;
 	int32 j = 0, i;
@@ -1551,6 +1552,10 @@ enum e_char_del_response char_delete(struct char_session_data* sd, uint32 char_i
 	char *data;
 	size_t len;
 	int32 i;
+
+	// nostalRE: a save still to be written would bring parts of the character back
+	if( !chmapif_save_refused() )
+		return CHAR_DELETE_DATABASE;
 
 	ARR_FIND(0, MAX_CHARS, i, sd->found_char[i] == char_id);
 
@@ -3184,6 +3189,9 @@ void CharacterServer::finalize(){
 	ShowStatus("Terminating...\n");
 
 	char_finish_map_saves();
+	// nostalRE: the last chance of what a full disk refused
+	if( !chmapif_save_refused() )
+		ShowError("The database refused the last saves: what the players did since is lost.\n");
 	for( int32 id = 0; id < ARRAYLENGTH(map_server); ++id )
 		chmapif_server_reset(id);
 	flush_fifos();

@@ -120,6 +120,18 @@ class Client:
     def take(self, item):
         self.send(struct.pack("<HI", 0x362, item))
 
+    def store(self, place, amount):
+        """From this place of the inventory into the open storage."""
+        self.send(struct.pack("<HHI", 0x364, place + 2, amount))
+
+    def take_back(self, place, amount):
+        """From this place of the open storage."""
+        self.send(struct.pack("<HHI", 0x365, place + 1, amount))
+
+    def close_storage(self):
+        """It is saved then, with the character."""
+        self.send(struct.pack("<H", 0x193))
+
     def click(self, npc):
         self.send(struct.pack("<HIB", 0x90, npc, 1))
 

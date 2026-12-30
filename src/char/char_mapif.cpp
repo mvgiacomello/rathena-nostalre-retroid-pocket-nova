@@ -3,9 +3,12 @@
 
 #include "char_mapif.hpp"
 
+#include <cstddef>
 #include <cstdlib>
 #include <cstring> //memcpy
+#include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <common/malloc.hpp>
@@ -1412,72 +1415,245 @@ static bool chmapif_is_save_packet( int32 cmd ){
 	}
 }
 
+/// nostalRE: the packets that ask for what a save packet holds.
+static bool chmapif_is_load_packet( int32 cmd ){
+	switch( cmd ){
+		case 0x2afc: // status changes
+		case 0x2b0a: // skill cooldowns
+		case 0x2b26: // the character
+		case 0x2b2d: // bonus scripts
+		case 0x3005: // variables
+		case 0x3018: // guild storage
+		case 0x3060: // quests
+		case 0x3062: // achievements
+		case 0x3071: // mercenary
+		case 0x307d: // elemental
+		case 0x3081: // pet
+		case 0x308a: // inventory, cart and storage
+		case 0x3091: // homunculus
+			return true;
+		default:
+			return false;
+	}
+}
+
+/// nostalRE: save packets, the newest of each thing they hold: a character, a storage, one variable.
+using SavePackets = std::map<std::string, std::vector<uint8>>;
+
+/// nostalRE: the ones the database refused (a full disk). The map server counts them as saved and sends most of them no
+/// more, so they stay here until a COMMIT with them succeeds.
+static SavePackets refused_saves;
+
+static std::string chmapif_save_key( int32 cmd, const void* owner, size_t size ){
+	return std::to_string( cmd ) + ':' + std::string( static_cast<const char*>( owner ), size );
+}
+
+/// nostalRE: puts a save packet in the place of the older one of the same thing.
+static void chmapif_keep_save( SavePackets& saves, const uint8* p ){
+	const int32 cmd = RBUFW( p, 0 );
+	size_t owner;
+
+	switch( cmd ){
+		case 0x2b01:
+		case 0x2b15:
+		case 0x2b1c:
+		case 0x3019:
+			owner = 8;
+			break;
+		case 0x3073:
+			owner = 4 + offsetof( struct s_mercenary, mercenary_id );
+			break;
+		case 0x307f:
+			owner = 4 + offsetof( struct s_elemental, elemental_id );
+			break;
+		case 0x3082:
+			owner = 8 + offsetof( struct s_pet, pet_id );
+			break;
+		case 0x3092:
+			owner = 8 + offsetof( struct s_homunculus, hom_id );
+			break;
+		case 0x308b: { // a storage is the account's, inventory and cart are the character's
+			const uint8 type = RBUFB( p, 4 );
+			std::string key = chmapif_save_key( cmd, RBUFP( p, type == TABLE_STORAGE ? 5 : 9 ), 4 );
+
+			key += static_cast<char>( type );
+			key += RBUFCP( p, 13 )[offsetof( struct s_storage, stor_id )];
+			saves[key].assign( p, p + RBUFW( p, 2 ) );
+			return;
+		}
+		case 0x3004: { // only the variables that changed: each is kept as a packet of its own
+			size_t pos = 14;
+
+			for( uint16 i = 0; i < RBUFW( p, 12 ); ++i ){
+				const size_t start = pos;
+
+				pos += 1 + RBUFB( p, pos ) + 4; // its name and index
+				// #name is the account's, whichever character changed it
+				const std::string key = chmapif_save_key( cmd, RBUFP( p, RBUFB( p, start + 1 ) == '#' ? 4 : 8 ), 4 ) + std::string( RBUFCP( p, start ), pos - start );
+
+				switch( RBUFB( p, pos++ ) ){
+					case 0: pos += 8; break;
+					case 2: pos += 1 + RBUFB( p, pos ); break;
+				}
+
+				std::vector<uint8>& packet = saves[key];
+
+				packet.assign( p, p + 14 );
+				packet.insert( packet.end(), p + start, p + pos );
+				RBUFW( packet.data(), 2 ) = static_cast<uint16>( packet.size() );
+				RBUFW( packet.data(), 12 ) = 1;
+			}
+			return;
+		}
+		default: // bonus scripts, quests, achievements
+			owner = 4;
+			break;
+	}
+	saves[chmapif_save_key( cmd, RBUFP( p, owner ), 4 )].assign( p, p + RBUFW( p, 2 ) );
+}
+
+/// nostalRE: writes a refused character. Not as its packet does: the player may be back by now.
+static void chmapif_resave_char( const std::vector<uint8>& packet ){
+	struct mmo_charstatus status, saved;
+
+	if( packet.size() != 13 + sizeof( status ) )
+		return;
+	memcpy( &status, &packet[13], sizeof( status ) );
+
+	const uint32 aid = RBUFL( packet.data(), 4 ), cid = RBUFL( packet.data(), 8 );
+	const bool cached = char_get_chardb().erase( cid ) > 0;
+
+	// char_mmo_char_tosql writes what differs from the cache, which has the refused values: first what the database has
+	if( char_mmo_char_fromsql( cid, &saved, true ) )
+		char_mmo_char_tosql( cid, &status );
+	if( !cached )
+		char_get_chardb().erase( cid );
+
+	// a last save set it offline too
+	std::shared_ptr<struct online_char_data> character = util::umap_find( char_get_onlinedb(), aid );
+
+	if( packet[12] && ( character == nullptr || character->char_id != cid ) &&
+		SQL_ERROR == Sql_Query( sql_handle, "UPDATE `%s` SET `online`='0' WHERE `char_id`='%u'", schema_config.char_db, cid ) )
+		Sql_ShowDebug( sql_handle );
+}
+
+/// nostalRE: starts a transaction with everything refused so far.
+static bool chmapif_begin_saves(){
+	if( SQL_ERROR == Sql_QueryStr( sql_handle, "START TRANSACTION" ) ){
+		Sql_ShowDebug( sql_handle );
+		return false;
+	}
+
+	// The handlers read their packet from a session and answer it. The map server has had its answers, so this is
+	// session 0, which sends nothing.
+	struct socket_data* const before = session[0];
+	struct socket_data replay = *before;
+
+	session[0] = &replay;
+	for( auto& [key, packet] : refused_saves ){
+		replay.rdata = packet.data();
+		replay.rdata_size = replay.max_rdata = packet.size();
+		replay.rdata_pos = 0;
+		switch( RFIFOW( 0, 0 ) ){
+			case 0x2b01: chmapif_resave_char( packet ); break;
+			case 0x2b15: chmapif_parse_req_saveskillcooldown( 0 ); break;
+			case 0x2b1c: chmapif_parse_save_scdata( 0 ); break;
+			case 0x2b2e: chmapif_bonus_script_save( 0 ); break;
+			default: inter_parse_frommap( 0 ); break;
+		}
+	}
+	session[0] = before;
+	return true;
+}
+
+/// nostalRE: ends it. When the database refuses it, what was refused before stays so, with these saves of its own.
+static bool chmapif_commit_saves( SavePackets& saves ){
+	const bool saved = SQL_ERROR != Sql_QueryStr( sql_handle, "COMMIT" );
+
+	if( saved )
+		refused_saves.clear();
+	else{
+		Sql_ShowDebug( sql_handle );
+		Sql_QueryStr( sql_handle, "ROLLBACK" );
+		for( auto& [key, packet] : saves )
+			refused_saves[key] = std::move( packet );
+	}
+	saves.clear();
+	return saved;
+}
+
 /// nostalRE: consecutive save packets go into the database as one transaction: a power cut keeps all of a save or none
 /// of it (never the inventory of one moment with the zeny of another), and the disk is waited for once, not per query.
 class ChmapifSaveBatch{
-	using Packets = std::vector<std::vector<uint8>>;
-
 	bool open = false;
-	Packets variables; ///< the ones of this batch
-	/// The ones the database refused, or took outside a batch: the map server sends a variable once, when it changed.
-	static inline Packets refused;
-
-	/// Nothing of the batch was kept (a full disk), yet char_mmo_char_tosql counts it as saved and would never write it
-	/// again. Reads back what the database really has, so the next save writes the difference.
-	static void reload(){
-		std::vector<uint32> ids;
-
-		for( const auto& entry : char_get_chardb() )
-			ids.push_back( entry.first );
-
-		for( const uint32 id : ids ){
-			struct mmo_charstatus status;
-
-			char_get_chardb().erase( id );
-			char_mmo_char_fromsql( id, &status, true );
-		}
-	}
+	SavePackets saves; ///< the ones of this batch
 
 public:
-	void next( int32 fd ){
+	/// Before each packet. False: it has to wait, the database is not to be had and what it asks for is not in there.
+	bool next( int32 fd ){
 		const int32 cmd = RFIFOW( fd, 0 );
-		// 0x3005: a character's variables are about to be read, so the refused ones come first
-		const bool save = chmapif_is_save_packet( cmd ) || ( cmd == 0x3005 && !refused.empty() );
+		const bool save = chmapif_is_save_packet( cmd ), load = chmapif_is_load_packet( cmd );
+		bool refused = false;
 
-		if( save != this->open ){
-			if( this->open )
-				this->commit();
-			else if( SQL_ERROR == Sql_QueryStr( sql_handle, "START TRANSACTION" ) )
-				Sql_ShowDebug( sql_handle ); // each query is saved by itself, as without a batch
-			else{
-				this->open = true;
-				for( const auto& packet : refused )
-					inter_savereg_packet( packet.data() );
-			}
+		// What was refused is read in the transaction that writes it once more: right even when that is refused again.
+		// Any other packet comes after it, by itself: its own changes must not go when the COMMIT fails.
+		if( this->open && !save && ( !load || refused_saves.empty() ) )
+			refused = !this->commit();
+		if( !this->open && ( save || ( !refused_saves.empty() && ( load || !refused ) ) ) ){
+			this->open = chmapif_begin_saves();
+			if( !this->open && load )
+				return false;
 		}
+		if( this->open && !save && !load )
+			this->commit();
+
 		// without a transaction it counts as refused: written or not, an older one saved again must not have the last word
-		if( cmd == 0x3004 && RFIFOREST( fd ) >= 4 && RFIFOREST( fd ) >= RFIFOW( fd, 2 ) )
-			( this->open ? this->variables : refused ).emplace_back( RFIFOP( fd, 0 ), RFIFOP( fd, RFIFOW( fd, 2 ) ) );
+		if( save && RFIFOREST( fd ) >= 4 && RFIFOREST( fd ) >= RFIFOW( fd, 2 ) )
+			chmapif_keep_save( this->open ? this->saves : refused_saves, RFIFOP( fd, 0 ) );
+		// loaded once and then deleted: not to come back
+		if( cmd == 0x2b0a && RFIFOREST( fd ) >= 10 )
+			refused_saves.erase( chmapif_save_key( 0x2b15, RFIFOP( fd, 6 ), 4 ) );
+		return true;
 	}
 
-	void commit(){
+	bool commit(){
 		if( !this->open )
-			return;
+			return true;
 		this->open = false;
-		if( SQL_ERROR == Sql_QueryStr( sql_handle, "COMMIT" ) ){
-			Sql_ShowDebug( sql_handle );
-			Sql_QueryStr( sql_handle, "ROLLBACK" );
-			this->reload();
-			refused.insert( refused.end(), this->variables.begin(), this->variables.end() );
-		}else
-			refused.clear();
-		this->variables.clear();
+		return chmapif_commit_saves( this->saves );
 	}
 
 	~ChmapifSaveBatch(){
 		this->commit();
 	}
 };
+
+ChmapifRefusedSaves::ChmapifRefusedSaves() : open( !refused_saves.empty() && chmapif_begin_saves() ), known( this->open || refused_saves.empty() ){
+}
+
+ChmapifRefusedSaves::~ChmapifRefusedSaves(){
+	SavePackets none;
+
+	if( this->open )
+		chmapif_commit_saves( none );
+}
+
+bool chmapif_save_refused(){
+	{
+		ChmapifRefusedSaves again;
+	}
+	return refused_saves.empty();
+}
+#else
+ChmapifRefusedSaves::ChmapifRefusedSaves() : open( false ), known( true ){
+}
+
+ChmapifRefusedSaves::~ChmapifRefusedSaves(){
+}
+
+bool chmapif_save_refused(){
+	return true;
+}
 #endif
 
 /**
@@ -1512,7 +1688,8 @@ int32 chmapif_parse(int32 fd){
 	while(RFIFOREST(fd) >= 2){
 		int32 next=1;
 #ifdef RA_SQLITE
-		save_batch.next( fd );
+		if( !save_batch.next( fd ) )
+			return 0;
 #endif
 		switch(RFIFOW(fd,0)){
 			case 0x2afa: next=chmapif_parse_getmapname(fd,id); break;
