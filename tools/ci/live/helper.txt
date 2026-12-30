@@ -51,8 +51,6 @@ OnWhisperGlobal:
 		openstorage;
 	else if (.@c$ == "achieve")
 		achievementcomplete atoi(.@a$);
-	else if (.@c$ == "achieved")
-		.@out$ = "" + (achievementinfo(atoi(.@a$), ACHIEVEINFO_COMPLETE) > 0);
 	else if (.@c$ == "vitals")
 		.@out$ = Hp + "|" + MaxHp + "|" + BaseExp + "|" + Zeny;
 	else if (.@c$ == "heal")
