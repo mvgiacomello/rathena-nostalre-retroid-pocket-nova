@@ -1,6 +1,7 @@
-> **nostalRE fork.** This branch carries the rAthena changes used by the
-> [nostalRE](https://github.com/si-klyde/nostalre) Android app. See [NOSTALRE.md](NOSTALRE.md)
-> for the baseline, modifications and build steps. Upstream: [rathena/rathena](https://github.com/rathena/rathena).
+> **The servers of [nostalRE Nova](https://github.com/mvgiacomello/nostalre-launcher-retroid-pocket-nova/tree/nova).**
+> Based on [si-klyde/rathena-nostalre](https://github.com/si-klyde/rathena-nostalre), which is
+> [rAthena](https://github.com/rathena/rathena) with SQLite. See [NOSTALRE.md](NOSTALRE.md) for the baseline, changes and
+> build steps. Report problems at the [launcher](https://github.com/mvgiacomello/nostalre-launcher-retroid-pocket-nova/issues), not to rAthena.
 
 <img src="doc/logo.png" align="right" height="90" />
 

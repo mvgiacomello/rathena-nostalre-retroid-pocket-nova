@@ -1,8 +1,9 @@
 # nostalRE fork of rAthena
 
-This fork carries the rAthena changes used by
-[nostalRE](https://github.com/si-klyde/nostalre). Its
-[launcher](https://github.com/si-klyde/nostalre-launcher) takes this branch as its
+This fork carries the rAthena changes used by nostalRE Nova. It is based on
+[si-klyde/rathena-nostalre](https://github.com/si-klyde/rathena-nostalre), branch `nostalre`,
+commit `a219de876`. The [Nova launcher](https://github.com/mvgiacomello/nostalre-launcher-retroid-pocket-nova/tree/nova)
+takes the branch `nova` as its
 `server/` submodule and builds the Android app and the desktop servers from it
 (`scripts/build-server.sh`, `scripts/build-apk.sh`). The app bundles
 login, char and map servers built from this source, together with this tree's
@@ -15,10 +16,13 @@ rAthena is licensed under the GNU General Public License version 3
 
 - Upstream: [rathena/rathena](https://github.com/rathena/rathena) at
   `d4b8e7b8f16061cc2496d377ac8f777ce72a4f39` (2026-10-06).
-- Modified between 2026-10-08 and 2026-10-20 in the Ragnarok Solo integration
-  project. The `nostalre` branch's first commit after the baseline holds every
-  change; `git diff d4b8e7b8 -- <path>` shows any file's modifications.
-- Most behavior changes carry a `Ragnarok Solo` comment.
+- Modified since 2026-10-08: by si-klyde and contributors, Eppy-xDYS among them, on the
+  `nostalre` branch until 2026-11-27; by [alvarodms](https://github.com/alvarodms/rathena-nostalre)
+  in November 2026; and for the Retroid Pocket Nova by Mauricio Giacomello since 2026-12-29.
+  `git diff d4b8e7b8 -- <path>` shows any file's changes, `git log a219de876..nova` those
+  since si-klyde's branch.
+- Many of the older changes carry a `Ragnarok Solo` comment, after the private project this
+  code came from.
 
 Summary:
 
@@ -378,5 +382,5 @@ A host build uses the same CMake options without the toolchain arguments.
 
 ## Tags
 
-- `nostalre-v0.1.0`: source of the servers in nostalRE v0.1.0.
-- `nostalre-v0.1.1`: source of the servers in nostalRE v0.1.1 (drops go straight to the inventory).
+The `nostalre-v*` tags, the sources of the original app's releases, are in
+[si-klyde/rathena-nostalre](https://github.com/si-klyde/rathena-nostalre/tags). This fork has no release yet.
