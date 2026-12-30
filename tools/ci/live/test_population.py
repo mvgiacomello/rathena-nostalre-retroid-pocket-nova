@@ -71,6 +71,8 @@ class Start(unittest.TestCase):
             self.assertEqual(where[0], client.start_map)
             self.assertEqual(client.ask("walkable", *where), [1])
             self.assertEqual(client.ask("vitals")[0], client.ask("vitals")[1])
+            for noise in (b"SVN", b"Git", b"rAthena"):
+                self.assertFalse(noise in client.seen, noise)
             self.assertEqual(servers.problems("char-server"), [])
             self.assertEqual(servers.problems(), [])
 

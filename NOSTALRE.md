@@ -34,6 +34,7 @@ Summary:
 - `RA_KEEP_CWD` keeps the working directory when binaries live apart from
   `conf/`; overridable CMake output directories for cross builds.
 - Monster HP bar for every packet version; packet obfuscation off.
+- No version line and no message of the day at login (`display_version`, `conf/motd.txt`).
 - Hair style limits per sex and race; elemental ATK never negative.
 - Single-player configuration: local-only IPs, instant character delete,
   pincode off, MVP EXP message on, homunculus growth message off.
