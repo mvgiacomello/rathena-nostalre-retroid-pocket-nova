@@ -84,7 +84,8 @@ class Optional(unittest.TestCase):
         self.assertEqual(len(set(wanted)), 4)
         self.assertTrue(all(1000 < mob < 2000 for mob in wanted), wanted)
         self.client.warp("prt_fild08", 170, 200)
-        prey = self.client.ask("monster", wanted[0], 1)[0]
+        self.client.ask("set", "Mission0", 1002)  # a Poring: some of the others are hardly ever hit
+        prey = self.client.ask("monster", 1002, 1)[0]
         self.client.ask("weaken", prey, 1)
         for _ in range(40):
             if self.client.ask("mob", prey)[1] == 0:
