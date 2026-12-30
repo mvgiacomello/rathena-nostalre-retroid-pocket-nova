@@ -217,6 +217,31 @@ class Saves(unittest.TestCase):
         self.assertEqual(self.items(), (4, 6))
         self.assertNotIn("has disconnected", self.servers.log("char-server"))
 
+    def test_a_refused_save_does_not_undo_what_happened_since(self):
+        """A smaller change still finds room: who was expelled from a party stays out of it."""
+        client = self.client
+        client.ask("level", 7, 50, 1)
+        client.organize("Solos")
+        client.until(lambda a: a[0] > 0, "party")
+        other = Client(self.servers, user="second", name="Other")
+        client.ask("join", other.char)
+        other.until(lambda a: a[0] > 0, "party")
+        self.full_disk()
+        other.ask("set", "Zeny", 500)
+        other.logout()
+        self.until_refused()
+        client.expel(other.account, "Other")
+        time.sleep(1)
+        other_party = "SELECT party_id, zeny FROM `char` WHERE name = 'Other'"
+        self.assertEqual(self.servers.sql(other_party), [(0, 0)])
+        self.room_again()
+        client.chat("@away on")
+        deadline = time.monotonic() + 5
+        while self.servers.sql(other_party)[0][1] != 500:
+            self.assertLess(time.monotonic(), deadline, "the last save is not written")
+            time.sleep(0.1)
+        self.assertEqual(self.servers.sql(other_party), [(0, 500)])
+
     def refused_deposit(self):
         """There is room again, but nothing has been saved since."""
         self.client.ask("item", 501, 10)

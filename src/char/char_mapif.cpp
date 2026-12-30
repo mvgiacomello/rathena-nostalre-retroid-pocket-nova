@@ -1444,6 +1444,9 @@ using SavePackets = std::map<std::string, std::vector<uint8>>;
 /// more, so they stay here until a COMMIT with them succeeds.
 static SavePackets refused_saves;
 
+/// nostalRE: each refused character as the database had it then: what differs there now is newer than the packet.
+static std::map<uint32, struct mmo_charstatus> refused_over;
+
 static std::string chmapif_save_key( int32 cmd, const void* owner, size_t size ){
 	return std::to_string( cmd ) + ':' + std::string( static_cast<const char*>( owner ), size );
 }
@@ -1524,8 +1527,22 @@ static void chmapif_resave_char( const std::vector<uint8>& packet ){
 	const bool cached = char_get_chardb().erase( cid ) > 0;
 
 	// char_mmo_char_tosql writes what differs from the cache, which has the refused values: first what the database has
-	if( char_mmo_char_fromsql( cid, &saved, true ) )
+	if( char_mmo_char_fromsql( cid, &saved, true ) ){
+		const struct mmo_charstatus& before = refused_over.try_emplace( cid, saved ).first->second;
+
+		// the char-server's own changes (expelled, divorced, to be deleted, renamed) can be small enough for a full disk
+		const auto keep_newer = [&]( auto field ){
+			if( saved.*field != before.*field )
+				status.*field = saved.*field;
+		};
+
+		keep_newer( &mmo_charstatus::party_id );
+		keep_newer( &mmo_charstatus::guild_id );
+		keep_newer( &mmo_charstatus::partner_id );
+		keep_newer( &mmo_charstatus::delete_date );
+		keep_newer( &mmo_charstatus::rename );
 		char_mmo_char_tosql( cid, &status );
+	}
 	if( !cached )
 		char_get_chardb().erase( cid );
 
@@ -1570,13 +1587,22 @@ static bool chmapif_begin_saves(){
 static bool chmapif_commit_saves( SavePackets& saves ){
 	const bool saved = SQL_ERROR != Sql_QueryStr( sql_handle, "COMMIT" );
 
-	if( saved )
+	if( saved ){
 		refused_saves.clear();
-	else{
+		refused_over.clear();
+	}else{
 		Sql_ShowDebug( sql_handle );
 		Sql_QueryStr( sql_handle, "ROLLBACK" );
-		for( auto& [key, packet] : saves )
+		for( auto& [key, packet] : saves ){
+			if( RBUFW( packet.data(), 0 ) == 0x2b01 ){
+				const uint32 cid = RBUFL( packet.data(), 8 );
+
+				refused_over.erase( cid );
+				if( struct mmo_charstatus before; char_mmo_char_fromsql( cid, &before, false ) )
+					refused_over.emplace( cid, before );
+			}
 			refused_saves[key] = std::move( packet );
+		}
 	}
 	saves.clear();
 	return saved;
