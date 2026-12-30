@@ -85,6 +85,26 @@ class Saves(unittest.TestCase):
         self.room_again()
         self.assertEqual(Client(self.servers, create=False).ask("get", "QUEST_STEP"), [2])
 
+    def test_an_older_refused_variable_does_not_come_back(self):
+        """Refused by a full disk, then changed while another program held the database: the newer value stays."""
+        client = self.client
+        client.ask("set", "QUEST_STEP", 1)
+        self.until_steps([("QUEST_STEP", 1)])
+        self.full_disk()
+        client.ask("set", "QUEST_STEP", 2)
+        self.servers.wait_log("char-server", "FOREIGN KEY constraint failed")
+        self.room_again()
+        db = sqlite3.connect(self.servers.db, timeout=10, isolation_level=None)
+        db.execute("BEGIN IMMEDIATE")
+        client.ask("set", "QUEST_STEP", 3)
+        self.servers.wait_log("char-server", "database is locked")  # no transaction then; its queries wait their turn
+        db.execute("ROLLBACK")
+        db.close()
+        time.sleep(1)
+        client.chat("@away on")
+        time.sleep(2)
+        self.assertEqual(self.steps(), [("QUEST_STEP", 3)])
+
     def until_steps(self, steps):
         deadline = time.monotonic() + 5
         while self.steps() != steps:

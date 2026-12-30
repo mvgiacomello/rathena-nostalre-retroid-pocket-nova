@@ -1419,7 +1419,7 @@ class ChmapifSaveBatch{
 
 	bool open = false;
 	Packets variables; ///< the ones of this batch
-	/// The ones of batches the database refused: the map server sends a variable once, when it changed.
+	/// The ones the database refused, or took outside a batch: the map server sends a variable once, when it changed.
 	static inline Packets refused;
 
 	/// Nothing of the batch was kept (a full disk), yet char_mmo_char_tosql counts it as saved and would never write it
@@ -1455,8 +1455,9 @@ public:
 					inter_savereg_packet( packet.data() );
 			}
 		}
-		if( this->open && cmd == 0x3004 && RFIFOREST( fd ) >= 4 && RFIFOREST( fd ) >= RFIFOW( fd, 2 ) )
-			this->variables.emplace_back( RFIFOP( fd, 0 ), RFIFOP( fd, RFIFOW( fd, 2 ) ) );
+		// without a transaction it counts as refused: written or not, an older one saved again must not have the last word
+		if( cmd == 0x3004 && RFIFOREST( fd ) >= 4 && RFIFOREST( fd ) >= RFIFOW( fd, 2 ) )
+			( this->open ? this->variables : refused ).emplace_back( RFIFOP( fd, 0 ), RFIFOP( fd, RFIFOW( fd, 2 ) ) );
 	}
 
 	void commit(){
