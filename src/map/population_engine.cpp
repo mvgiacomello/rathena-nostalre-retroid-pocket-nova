@@ -5337,10 +5337,11 @@ static void pop_companion_warp_to_owner(map_session_data &shell, const map_sessi
 bool population_engine_shell_warp(map_session_data &shell, uint16 mapindex, int32 x, int32 y)
 {
 	const struct map_data *here = map_getmapdata(shell.m);
-	if (shell.prev == nullptr || here == nullptr
-		|| (here->instance_id == 0 && !population_engine_shell_in_player_party(&shell)))
-		return false;
 	const int16 m = map_mapindex2mapid(mapindex);
+	// on its own map any shell: a Rogue's Snatch takes the Rogue along, which would be gone, and its place in a party filled
+	if (shell.prev == nullptr || here == nullptr
+		|| (here->instance_id == 0 && m != shell.m && !population_engine_shell_in_player_party(&shell)))
+		return false;
 	if (m < 0)
 		return true; // it stays: pop_companions_maintain takes it to its owner
 	int16 to_x = static_cast<int16>(x), to_y = static_cast<int16>(y);

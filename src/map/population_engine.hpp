@@ -101,8 +101,8 @@ void population_engine_companions_dismiss_all(map_session_data &owner);
 /// the monsters, 2 heals. Script commands use the numbers (src/custom/script.inc).
 enum class PopRecruit : int32_t { Ok, Off, Enough, PartyFull, NotHere, Busy };
 PopRecruit population_engine_companion_recruit(map_session_data &player, int32_t role);
-/// pc_setpos for a shell in a player's party or on an instance map: there is no client to finish the warp, so it is
-/// moved at once. False: another shell, which this is not for.
+/// pc_setpos for a shell that stays on its map, in a player's party or on an instance map: there is no client to finish
+/// the warp, so it is moved at once. False: another shell, which this is not for.
 bool population_engine_shell_warp(map_session_data &shell, uint16_t mapindex, int32_t x, int32_t y);
 /// Party `party_id` is broken: its companions and shell party members leave.
 void population_engine_companions_of_party_leave(int party_id);

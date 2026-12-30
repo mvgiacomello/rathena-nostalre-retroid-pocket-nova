@@ -15,6 +15,7 @@ PLACES = [("prontera", 156, 190), ("izlude", 128, 140), ("morocc", 156, 93), ("p
 EXPECTED = {"renewal": {"prt_fild08": (1, 15), "ve_fild03": (80, 120), "gl_church": (55, 95), "lhz_dun03": (100, 200)},
             "classic": {"prt_fild08": (1, 15), "ve_fild03": (30, 75), "gl_church": (45, 80), "lhz_dun03": (85, 99)}}[ERA]
 
+RG_INTIMIDATE, PORING = 219, 1002
 KICKERS = {4046, 4047}  # a Taekwon and a Star Gladiator fight with their feet; the rest have a weapon (the helper's -1: none)
 
 
@@ -52,16 +53,36 @@ class Population(unittest.TestCase):
                         continue
                     level, *stats, weapon, armour = rest
                     levels.append(level)
-                    if (job not in known or level > TOP or sum(map(cost, stats)) > points[level] or armour <= 0
                     clothes.add(client.ask("clothes", shell)[0])
+                    if (job not in known or level > TOP or sum(map(cost, stats)) > points[level] or armour <= 0
                             or weapon <= 0 and job not in KICKERS):
                         wrong.append(f"{place}: job {job} level {level} stats {stats} of {points.get(level)} weapon {weapon} armour {armour}")
                 low, high = EXPECTED.get(place, (1, TOP))
                 if len(levels) < 4 or min(levels) < low or max(levels) > high:
                     wrong.append(f"{place}: levels {sorted(levels)}, not {low} to {high}")
             self.assertEqual(wrong, [])
-            self.assertEqual(servers.problems(), [])
             self.assertEqual(clothes - {-1}, {0, 1, 2, 3})  # what every class has a palette for in kRO's data
+            self.assertEqual(servers.problems(), [])
+
+    def test_a_snatch_loses_nobody(self):
+        """It takes the Rogue along to another place of the map. A shell has no client to finish a warp: it was gone."""
+        with Servers(battle="population_engine_enable: on\npopulation_engine_vending_enable: off\n") as servers:
+            client = Client(servers, "player", "Watcher")
+            client.warp("ve_fild03", 0, 0)
+            client.until(lambda found: len(found) > 5, "shells", timeout=60)
+            taken = 0
+            for shell in client.ask("shells")[:-1] * 4:  # it can miss, or the shell is busy or out of SP
+                before = client.ask("spot", shell)
+                client.warp(*before)
+                mob = client.ask("monster", PORING, 1, 900000)[0]
+                client.ask("cast", shell, RG_INTIMIDATE, 5, mob)
+                time.sleep(1.5)
+                after = client.ask("spot", shell)
+                self.assertEqual(after[0], "ve_fild03")
+                taken += max(abs(after[1] - before[1]), abs(after[2] - before[2])) > 30
+                if taken == 3:
+                    return
+            self.fail(f"it took {taken} shells along")
 
 
 class Start(unittest.TestCase):

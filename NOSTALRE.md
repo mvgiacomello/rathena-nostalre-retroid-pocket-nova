@@ -126,9 +126,12 @@ files we do not use. Our changes carry a `nostalRE` comment:
   is back at their level, with its next job when due. A shell of the crowd that has its
   name by then goes; when a player or another's companion has it, it gets a new one.
 - They enter instances (`population_engine_companion_instances`, on) and count for its
-  users. `pc_setpos` on a companion, or on any shell in an instance, moves it at once
-  (`population_engine_shell_warp`): a shell has no client to finish a warp, so when an
-  instance ended it was lost.
+  users. `pc_setpos` on a companion, on any shell in an instance, or within a shell's own
+  map moves it at once (`population_engine_shell_warp`): a shell has no client to finish a
+  warp, so it was lost when an instance ended, or when a Rogue used Snatch, which takes the
+  Rogue along: another shell then took its place in a camp.
+- Shells wear clothes colours 0 to 3 (`POP_CLOTHES_COLORS`), which every class has a palette
+  for in kRO's data; only third classes and later have all 8.
 - The Recruiter (`npc/custom/recruiter.txt`, Prontera 147,190) sends a tank, a healer or a
   damage dealer of the player's level, making a party for a player without one: the script
   commands `companion_recruit(<role>)`, `companion_count()` and `companion_dismiss()`
