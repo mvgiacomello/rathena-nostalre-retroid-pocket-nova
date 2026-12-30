@@ -11,8 +11,6 @@ import struct
 import sys
 import zlib
 
-# Renewal's cache follows a newer client than the one most have (kRO 2025-07), which rAthena's own cells match
-OWN_CELLS = {"gefenia04", "rag_fes", "ygg_fruit"}
 # Warps that end in a wall in rAthena too, of things nobody meets alone: a guild event, instances and an episode 20 map
 WALLS = {("schg_que01", 104, 140), ("1@mist", 104, 23), ("1@mist", 180, 63), ("un_myst", 108, 38)}
 LOST = {"Peddler#dic"}  # in a sealed part of an El Dicastes house, in rAthena too
@@ -94,7 +92,7 @@ def check(root, renewal):
     maps = Maps(caches[era], cache(root / "db/map_cache.dat"))
     if not renewal:
         problems += [f"db/pre-re/map_cache.dat: {name} has not the cells of db/re/map_cache.dat" for name, cells in
-                     caches["re"].items() if name not in OWN_CELLS and caches["pre-re"].get(name) != cells]
+                     caches["re"].items() if caches["pre-re"].get(name) != cells]
 
     conf = (root / "conf/char_athena.conf").read_text(errors="replace")
     starts = re.search(rf"^start_point{'' if renewal else '_pre'}: (.*)", conf, re.M)[1].split(":")
