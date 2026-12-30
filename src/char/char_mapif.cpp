@@ -1590,7 +1590,8 @@ class ChmapifSaveBatch{
 
 public:
 	/// Before each packet. False: it has to wait, the database is not to be had and what it asks for is not in there.
-	bool next( int32 fd ){
+	/// gone: nobody waits for the answer any more.
+	bool next( int32 fd, bool gone ){
 		const int32 cmd = RFIFOW( fd, 0 );
 		const bool save = chmapif_is_save_packet( cmd ), load = chmapif_is_load_packet( cmd );
 		bool refused = false;
@@ -1601,7 +1602,7 @@ public:
 			refused = !this->commit();
 		if( !this->open && ( save || ( !refused_saves.empty() && ( load || !refused ) ) ) ){
 			this->open = chmapif_begin_saves();
-			if( !this->open && load )
+			if( !this->open && load && !gone )
 				return false;
 		}
 		if( this->open && !save && !load )
@@ -1656,6 +1657,8 @@ bool chmapif_save_refused(){
 }
 #endif
 
+static int32 chmapif_parse_packets( int32 fd, int32 id, [[maybe_unused]] bool gone );
+
 /**
  * Entry point from map-server to char-server.
  * Function that checks incoming command, then splits it to the correct handler.
@@ -1675,12 +1678,24 @@ int32 chmapif_parse(int32 fd){
 	}
 	if( session[fd]->flag.eof )
 	{
+#ifdef RA_SQLITE
+		// nostalRE: a load still waits for the database: the last saves may be behind it
+		session[fd]->flag.eof = 0;
+		if( RFIFOREST( fd ) >= 2 && chmapif_is_load_packet( RFIFOW( fd, 0 ) ) )
+			chmapif_parse_packets( fd, id, true );
+		session[fd]->flag.eof = 1;
+#endif
 		do_close(fd);
 		map_server[id].fd = -1;
 		chmapif_on_disconnect(id);
 		return 0;
 	}
 
+	return chmapif_parse_packets( fd, id, false );
+}
+
+/// nostalRE: what the map server sent, packet by packet. gone: it is no longer there.
+static int32 chmapif_parse_packets( int32 fd, int32 id, [[maybe_unused]] bool gone ){
 #ifdef RA_SQLITE
 	ChmapifSaveBatch save_batch; // nostalRE
 #endif
@@ -1688,8 +1703,12 @@ int32 chmapif_parse(int32 fd){
 	while(RFIFOREST(fd) >= 2){
 		int32 next=1;
 #ifdef RA_SQLITE
-		if( !save_batch.next( fd ) )
+		if( !save_batch.next( fd, gone ) ){
+			// more comes meanwhile, and a full buffer would end the connection
+			if( RFIFOSPACE( fd ) < session[fd]->max_rdata / 2 )
+				realloc_fifo( fd, session[fd]->max_rdata * 2, session[fd]->max_wdata );
 			return 0;
+		}
 #endif
 		switch(RFIFOW(fd,0)){
 			case 0x2afa: next=chmapif_parse_getmapname(fd,id); break;

@@ -12,7 +12,9 @@ ACHIEVEMENT = 110000  # one of both eras that nothing here earns by itself
 
 class Saves(unittest.TestCase):
     def setUp(self):
-        self.servers = self.enterContext(Servers(battle="population_engine_enable: off\n"))
+        servers = Servers(battle="population_engine_enable: off\n")
+        servers.conf("inter_server.yml", "Body:\n  - ID: 1\n    Name: Another\n    Table: storage\n")
+        self.servers = self.enterContext(servers)
         self.client = Client(self.servers)
         self.client.warp("prontera", 150, 180)
 
@@ -183,6 +185,55 @@ class Saves(unittest.TestCase):
         self.assertEqual(self.items(), (4, 6))
         self.assertEqual(self.saved()[2], 0)
 
+    def test_the_last_save_behind_a_load_that_waits(self):
+        """The database is another program's while something is loaded: the map server saves all the same, and goes."""
+        client = self.client
+        self.refused_deposit()
+        db = self.locked()
+        client.ask("storage2", 1)
+        client.ask("set", "Zeny", 300)
+        self.servers.wait_log("char-server", "database is locked")
+        self.servers.stop("map-server")
+        time.sleep(22)  # it tries for 10 s each time
+        db.close()
+        self.servers.wait_log("char-server", "has disconnected", 60)
+        self.assertEqual((self.items(), self.saved()[0]), ((4, 6), 300))
+
+    def test_many_saves_behind_a_load_that_waits(self):
+        """More than the char-server's buffer had room for."""
+        client = self.client
+        self.refused_deposit()
+        db = self.locked()
+        client.ask("storage2", 1)
+        for zeny in range(300, 310):
+            client.ask("set", "Zeny", zeny)
+            client.ask("set", "QUEST_STEP", zeny)
+            client.chat("@away on")
+        client.logout()
+        time.sleep(35)
+        db.close()
+        self.until_saved(309, 30)
+        self.until_steps([("QUEST_STEP", 309)])
+        self.assertEqual(self.items(), (4, 6))
+        self.assertNotIn("has disconnected", self.servers.log("char-server"))
+
+    def refused_deposit(self):
+        """There is room again, but nothing has been saved since."""
+        self.client.ask("item", 501, 10)
+        self.store(4)
+        self.until_items(6, 4)
+        self.full_disk()
+        self.store(2)
+        self.until_refused()
+        self.room_again()
+
+    def locked(self):
+        """Another program has the database until this is closed."""
+        db = sqlite3.connect(self.servers.db, timeout=10, isolation_level=None)
+        db.execute("BEGIN IMMEDIATE")
+        self.addCleanup(db.close)
+        return db
+
     def store(self, amount):
         """So many potions into the storage, or out of it."""
         client = self.client
@@ -246,8 +297,8 @@ class Saves(unittest.TestCase):
             db.execute("DROP TABLE full_disk")
         db.close()
 
-    def until_saved(self, zeny):
-        deadline = time.monotonic() + 5
+    def until_saved(self, zeny, timeout=5):
+        deadline = time.monotonic() + timeout
         while self.saved()[0] != zeny:
             self.assertLess(time.monotonic(), deadline, f"{self.saved()[0]} zeny saved, not {zeny}")
             time.sleep(0.1)

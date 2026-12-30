@@ -49,6 +49,8 @@ OnWhisperGlobal:
 	}
 	else if (.@c$ == "storage")
 		openstorage;
+	else if (.@c$ == "storage2") // another one, which the char-server has to load
+		openstorage2 atoi(.@a$);
 	else if (.@c$ == "achieve")
 		achievementcomplete atoi(.@a$);
 	else if (.@c$ == "vitals")
