@@ -32,7 +32,7 @@ ra_san03,279,21,0	warp	sanctuary05	1,1,ra_san05,282,149
 ra_san03,85,15,0	warp	sanctuary06	1,1,ra_san04,203,216
 ra_san04,203,221,0	warp	sanctuary07	1,1,ra_san03,85,20
 ra_san04,120,48,0	warp	sanctuary08	1,1,ra_san05,150,282
-// nostalRE: was 119,153, a wall in current client maps: the player landed anywhere in the temple
+// nostalRE: was 119,153, inside a wall in current client maps: the player was put there and could not walk out
 ra_san05,150,7,0	warp	sanctuary09	1,1,ra_temple,119,165
 ra_san02,289,149,0	warp	sanctuary10	1,1,ra_san03,10,149
 ra_san03,5,149,0	warp	sanctuary11	1,1,ra_san02,284,149
