@@ -383,4 +383,5 @@ A host build uses the same CMake options without the toolchain arguments.
 ## Tags
 
 The `nostalre-v*` tags, the sources of the original app's releases, are in
-[si-klyde/rathena-nostalre](https://github.com/si-klyde/rathena-nostalre/tags). This fork has no release yet.
+[si-klyde/rathena-nostalre](https://github.com/si-klyde/rathena-nostalre/tags). This fork's
+own are `nova-v*`, one for each release of the Nova launcher.
