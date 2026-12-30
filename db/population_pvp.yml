@@ -38,7 +38,7 @@
 # ChatProfile:   Chat profile for ambient dialogue.
 # Hair:          [min, max] range of hair style IDs.
 # HairColor:     [min, max] range of hair colour IDs.
-# ClothesColor:  [min, max] range of clothes colour IDs.
+# ClothesColor:  [min, max] range of clothes colour IDs; every class has 0 to 3 in kRO's data, no more is used.
 #
 # Phase 2 — combat identity (omit to use engine defaults)
 # ---------------------------------------------------------
@@ -101,7 +101,7 @@ Body:
     ChatProfile: default
     Hair: [0, 42]
     HairColor: [0, 131]
-    ClothesColor: [0, 699]
+    ClothesColor: [0, 3]
     Flags:
       - mortal
     TownBehavior: wander
@@ -124,7 +124,7 @@ Body:
     ChatProfile: pvp
     Hair: [0, 42]
     HairColor: [0, 131]
-    ClothesColor: [0, 699]
+    ClothesColor: [0, 3]
     Flags:
       - mortal
     TownBehavior: wander
@@ -138,7 +138,7 @@ Body:
     ChatProfile: pvp
     Hair: [0, 42]
     HairColor: [0, 131]
-    ClothesColor: [0, 699]
+    ClothesColor: [0, 3]
     BaseLevel: [90, 99]
     JobLevel: [40, 50]
     Str: [80, 99]
@@ -164,7 +164,7 @@ Body:
     ChatProfile: pvp
     Hair: [0, 42]
     HairColor: [0, 131]
-    ClothesColor: [0, 699]
+    ClothesColor: [0, 3]
     BaseLevel: [90, 99]
     JobLevel: [40, 50]
     Str: [50, 80]
@@ -191,7 +191,7 @@ Body:
     ChatProfile: pvp
     Hair: [0, 42]
     HairColor: [0, 131]
-    ClothesColor: [0, 699]
+    ClothesColor: [0, 3]
     BaseLevel: [90, 99]
     JobLevel: [40, 50]
     Str: [1, 10]
@@ -219,7 +219,7 @@ Body:
     ChatProfile: pvp
     Hair: [0, 42]
     HairColor: [0, 131]
-    ClothesColor: [0, 699]
+    ClothesColor: [0, 3]
     BaseLevel: [90, 99]
     JobLevel: [40, 50]
     Str: [1, 10]
@@ -243,7 +243,7 @@ Body:
     ChatProfile: pvp_kill
     Hair: [0, 42]
     HairColor: [0, 131]
-    ClothesColor: [0, 699]
+    ClothesColor: [0, 3]
     BaseLevel: [90, 99]
     JobLevel: [40, 50]
     Str: [90, 99]
@@ -270,7 +270,7 @@ Body:
     ChatProfile: pvp
     Hair: [0, 42]
     HairColor: [0, 131]
-    ClothesColor: [0, 699]
+    ClothesColor: [0, 3]
     Str: [35, 60]
     Agi: [75, 99]
     Vit: [35, 60]

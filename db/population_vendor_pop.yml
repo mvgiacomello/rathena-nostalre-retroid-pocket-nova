@@ -47,7 +47,7 @@ Body:
     NameProfile: default
     Hair: [0, 42]
     HairColor: [0, 131]
-    ClothesColor: [0, 699]
+    ClothesColor: [0, 3]
     Flags:
       - mortal
     TownBehavior: vendor
@@ -67,7 +67,7 @@ Body:
     NameProfile: default
     Hair: [0, 42]
     HairColor: [0, 131]
-    ClothesColor: [0, 699]
+    ClothesColor: [0, 3]
     Flags:
       - mortal
     TownBehavior: vendor
@@ -87,7 +87,7 @@ Body:
     NameProfile: default
     Hair: [0, 42]
     HairColor: [0, 131]
-    ClothesColor: [0, 699]
+    ClothesColor: [0, 3]
     Flags:
       - mortal
     TownBehavior: vendor

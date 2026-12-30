@@ -40,7 +40,7 @@ class Population(unittest.TestCase):
         with Servers(battle=battle) as servers:
             client = Client(servers, "player", "Watcher")
             client.ask("level", 0, 99)
-            wrong = []
+            wrong, clothes = [], set()
             for place, x, y in PLACES:
                 client.warp(place, x, y)
                 client.until(lambda found: len(found) > 5, "shells", timeout=60)
@@ -53,6 +53,7 @@ class Population(unittest.TestCase):
                     level, *stats, weapon, armour = rest
                     levels.append(level)
                     if (job not in known or level > TOP or sum(map(cost, stats)) > points[level] or armour <= 0
+                    clothes.add(client.ask("clothes", shell)[0])
                             or weapon <= 0 and job not in KICKERS):
                         wrong.append(f"{place}: job {job} level {level} stats {stats} of {points.get(level)} weapon {weapon} armour {armour}")
                 low, high = EXPECTED.get(place, (1, TOP))
@@ -60,6 +61,7 @@ class Population(unittest.TestCase):
                     wrong.append(f"{place}: levels {sorted(levels)}, not {low} to {high}")
             self.assertEqual(wrong, [])
             self.assertEqual(servers.problems(), [])
+            self.assertEqual(clothes - {-1}, {0, 1, 2, 3})  # what every class has a palette for in kRO's data
 
 
 class Start(unittest.TestCase):

@@ -933,6 +933,8 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 	PopulationDbSource db_source = PopulationDbSource::Main,
 	int16_t map_base_level = -1, int16_t map_job_level = -1,
 	const pop_companions::Record* companion = nullptr);
+/// nostalRE: 0 to 3, the clothes colours that every class has a palette for in kRO's data (third classes have 8).
+static constexpr uint16_t POP_CLOTHES_COLORS = 4;
 static std::string generate_bot_name(uint32_t index);
 static std::string generate_population_pc_name(uint32_t index, const PopulationEngine* cfg);
 static int16_t get_random_job_id();
@@ -1521,7 +1523,7 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 
 		const uint8_t  hair_style  = MAX_HAIR_STYLE;
 		const uint16_t hair_color  = static_cast<uint16_t>(rnd() % 131);
-		const uint16_t cloth_color = static_cast<uint16_t>(rnd() % 699);
+		const uint16_t cloth_color = static_cast<uint16_t>(rnd() % POP_CLOTHES_COLORS);
 
 		// nostalRE: the level comes first, since it decides what the shell can wear.
 		int16_t map_base_level = -1, map_job_level = -1;
@@ -2658,6 +2660,7 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 	} else {
 		name = generate_population_pc_name(index, pop_cfg);
 	}
+	eff_cloth = std::min<uint16_t>(eff_cloth, POP_CLOTHES_COLORS - 1); // nostalRE: a companion saved with another too
 	const uint32_t account_id = POPULATION_ENGINE_ACCOUNT_ID_BASE + index;
 	const uint32_t char_id    = POPULATION_ENGINE_CHAR_ID_BASE    + index;
 
@@ -4553,8 +4556,8 @@ bool population_engine_start(const PopulationEngineConfig& config, PopulationEng
         }
         
         uint32_t option = 0;
-        // cloth_color 0-698 is a fallback before equipment YAML ClothesColor overrides it.
-        uint16_t cloth_color = static_cast<uint16_t>(rnd() % 699); // 0-698 fallback
+        // cloth_color is a fallback before equipment YAML ClothesColor overrides it.
+        uint16_t cloth_color = static_cast<uint16_t>(rnd() % POP_CLOTHES_COLORS);
 
         // Collision-safe allocation from the 5 M ID pool.
         uint32_t spawn_index = population_engine_allocate_index();
@@ -5722,7 +5725,7 @@ int population_engine_arena_start(const char* map_name, int shell_count,
 
 		const uint8_t  hair_style  = MAX_HAIR_STYLE;
 		const uint16_t hair_color  = static_cast<uint16_t>(rnd() % 131);
-		const uint16_t cloth_color = static_cast<uint16_t>(rnd() % 699);
+		const uint16_t cloth_color = static_cast<uint16_t>(rnd() % POP_CLOTHES_COLORS);
 
 		auto pick_pool = [](const std::vector<uint16_t>& p) -> uint16_t {
 			if (p.empty()) return 0;
