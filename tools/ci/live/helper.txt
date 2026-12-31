@@ -40,6 +40,23 @@ OnWhisperGlobal:
 	}
 	else if (.@c$ == "item")
 		getitem atoi(.@a$), atoi(.@b$);
+	else if (.@c$ == "wear")
+		equip atoi(.@a$);
+	else if (.@c$ == "strip") // what is worn, @itemreset leaves
+		nude;
+	else if (.@c$ == "gear") { // what is worn in a place (EQI_): its id, its refine, its four card slots
+		.@out$ = getequipid(atoi(.@a$)) + "|" + getequiprefinerycnt(atoi(.@a$));
+		for (.@i = 0; .@i < 4; .@i++)
+			.@out$ += "|" + getequipcardid(atoi(.@a$), .@i);
+	}
+	else if (.@c$ == "turned") // into a monster
+		.@out$ = "" + (getstatus(SC_ACTIVE_MONSTER_TRANSFORM) != 0);
+	else if (.@c$ == "full") // of HP, and how much that is
+		percentheal 100, 100;
+	else if (.@c$ == "hp")
+		.@out$ = Hp + "|" + MaxHp;
+	else if (.@c$ == "sp") // the most of it, which INT raises: with what the gear gives
+		.@out$ = "" + MaxSp;
 	else if (.@c$ == "stack") { // an item in the inventory: its place, and how many
 		.@out$ = "-1|0";
 		getinventorylist;
