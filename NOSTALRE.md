@@ -75,6 +75,10 @@ Summary:
   an attack, a skill, an item, a click on an NPC, another command. Talk does not, nor do
   the packets a client sends by itself. HP and SP come back meanwhile, as when sitting still, and
   a pet and a homunculus do not get hungrier: one that starves is lost.
+- `@gearrefine <equip position> <level>` and `@gearenchant <equip position> <slot> <enchant id, 0 for none>`
+  (`src/custom/atcommand.inc`), for GMs: the client's Game Master page. The first sets a worn item's refine to a level, where
+  `@refine` adds to it, and says so when the item takes none. Neither takes the item off. The second puts one of the item db's enchants (`SubType:
+  Enchant`: INT+3 and the like) into a slot of a worn item, without its cost or its rules, but never over a card.
 - Instances for one: no NPC asks for a second party member (Endless Tower, Orc's Memory,
   Nidhoggur's Nest, Sealed Shrine did), and a click on an NPC that books instances makes a
   party of one for a player who has none (`instance_party_of_one`, on;

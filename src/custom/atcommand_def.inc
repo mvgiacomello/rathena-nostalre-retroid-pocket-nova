@@ -10,5 +10,7 @@
 
 //ACMD_DEF(newcommand),
 ACMD_DEF(away), // nostalRE
+ACMD_DEF(gearrefine), // nostalRE
+ACMD_DEF(gearenchant), // nostalRE
 ACMD_DEF(populate),
 ACMD_DEF(reloadpopenginedb),
